@@ -8,3 +8,6 @@ __pycache__/
 # node
 node_modules/
 .next/
+# app data (never commit)
+classmind_data.json*
+images/

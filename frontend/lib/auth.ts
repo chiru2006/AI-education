@@ -1,17 +1,35 @@
-// Demo auth: stores the logged-in user in sessionStorage.
-// TODO: replace with Supabase Auth (role read from the profiles table).
-export type Role = "student" | "teacher";
-export type User = { email: string; name: string; role: Role; className?: string };
+import { Role, User } from "./types";
+export type { Role, User } from "./types";
 
-export function login(user: User) {
-  try { sessionStorage.setItem("user", JSON.stringify(user)); } catch {}
+// Login session: token + user. Each portal keeps its OWN session, so a teacher and a student
+// can be signed in at the same time in one browser without replacing each other's login.
+type Session = { token: string; user: User };
+const KEY = (role: Role) => `classmind_session_${role}`;
+
+function pathRole(): Role {
+  try { return window.location.pathname.startsWith("/teacher") ? "teacher" : "student"; } catch { return "student"; }
 }
-export function logout() {
-  try { sessionStorage.removeItem("user"); } catch {}
+
+export function saveSession(s: Session) {
+  try { localStorage.setItem(KEY(s.user.role), JSON.stringify(s)); } catch {}
 }
-export function currentUser(): User | null {
+export function clearSession(role: Role = pathRole()) {
+  try { localStorage.removeItem(KEY(role)); } catch {}
+}
+function read(role: Role = pathRole()): Session | null {
   try {
-    const v = sessionStorage.getItem("user");
-    return v ? (JSON.parse(v) as User) : null;
+    const v = localStorage.getItem(KEY(role));
+    if (v) return JSON.parse(v) as Session;
+    // older versions kept one shared session: reuse it only if it belongs to this portal
+    const old = localStorage.getItem("classmind_session");
+    if (old) {
+      const s = JSON.parse(old) as Session;
+      localStorage.removeItem("classmind_session");
+      saveSession(s);
+      if (s.user?.role === role) return s;
+    }
+    return null;
   } catch { return null; }
 }
+export function currentUser(): User | null { return read()?.user ?? null; }
+export function token(): string | null { return read()?.token ?? null; }

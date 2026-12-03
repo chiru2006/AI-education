@@ -1,0 +1,10 @@
+# secrets
+.env
+.env.local
+# python
+venv/
+__pycache__/
+*.pyc
+# node
+node_modules/
+.next/

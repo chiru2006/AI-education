@@ -1,0 +1,163 @@
+{
+  "name": "ClassMind - Test Assigned Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "classmind-test-assigned",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "dfdcb3a6-2652-4b91-adea-20823c108c79",
+      "name": "Backend: Test Assigned",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "ab9aa045-9150-40ce-9304-81d3cf31fd42"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "event",
+              "type": "string",
+              "value": "={{ $json.body.event || \"test_assigned\" }}"
+            },
+            {
+              "id": "a2",
+              "name": "test_id",
+              "type": "string",
+              "value": "={{ $json.body.test_id }}"
+            },
+            {
+              "id": "a3",
+              "name": "class_name",
+              "type": "string",
+              "value": "={{ $json.body.class_name }}"
+            },
+            {
+              "id": "a4",
+              "name": "due_date",
+              "type": "string",
+              "value": "={{ $json.body.due_date || \"not set\" }}"
+            },
+            {
+              "id": "a5",
+              "name": "subject_line",
+              "type": "string",
+              "value": "={{ \"New ClassMind test for \" + $json.body.class_name }}"
+            },
+            {
+              "id": "a6",
+              "name": "message",
+              "type": "string",
+              "value": "={{ \"Hi! Your teacher assigned a new test (ID \" + $json.body.test_id + \") to \" + $json.body.class_name + \". Due: \" + ($json.body.due_date || \"no due date\") + \". Open ClassMind to start.\" }}"
+            },
+            {
+              "id": "a7",
+              "name": "student_emails",
+              "type": "string",
+              "value": "={{ ($json.body.student_emails || []).join(', ') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3ab69121-def1-4046-a0b6-85222b482cd2",
+      "name": "Build Student Notification",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "axoncs45@gmail.com",
+        "subject": "={{ $json.subject_line }}",
+        "message": "=<h2 style=\"color:#4f46e5\">ClassMind</h2><p>{{ $json.message }}</p><p><b>Class:</b> {{ $json.class_name }}<br><b>Due:</b> {{ $json.due_date }}</p><p>Good luck!<br>Team ClassMind</p>",
+        "options": {
+          "appendAttribution": false,
+          "bccList": "={{ $json.student_emails }}",
+          "senderName": "ClassMind"
+        }
+      },
+      "id": "ea2c579f-8ebf-4c01-8fe7-74e5605d807d",
+      "name": "Email Students",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        704,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "DRgaCn0YFkKdb0s9",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: \"received\", emailed: $('Build Student Notification').item.json.student_emails, subject_line: $('Build Student Notification').item.json.subject_line } }}",
+        "options": {}
+      },
+      "id": "50bf723e-01d6-4727-a0ae-474cfb87d0b9",
+      "name": "Respond to Backend",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        944,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Backend: Test Assigned": {
+      "main": [
+        [
+          {
+            "node": "Build Student Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Student Notification": {
+      "main": [
+        [
+          {
+            "node": "Email Students",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Students": {
+      "main": [
+        [
+          {
+            "node": "Respond to Backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {}
+}

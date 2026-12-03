@@ -1,0 +1,94 @@
+{
+  "name": "ClassMind - Revision Reminder",
+  "nodes": [
+    {
+      "id": "120ce0e1-82a8-4348-b7da-7e113e455154",
+      "name": "Backend: Revision Reminder",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "classmind-revision-reminder",
+        "authentication": "none",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "5690037c-fb66-445f-b2ed-f687a2bdf1fd"
+    },
+    {
+      "id": "79724cfe-02ec-4ce7-8dc1-c22f518781d0",
+      "name": "One Item Per Student",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.students",
+        "include": "noOtherFields"
+      }
+    },
+    {
+      "id": "eda213e5-4c22-450e-bbf3-8260f2b7fd23",
+      "name": "Email Revision Plan",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.email }}",
+        "subject": "Your ClassMind revision plan",
+        "emailType": "html",
+        "message": "=<h2 style=\"color:#4f46e5\">ClassMind</h2><p>Hi {{ $json.name }},</p><p>Based on your recent tests, these topics need revision:</p><p><b>{{ $json.weak_topics }}</b></p><p>Revise them, then open ClassMind and take a practice quiz on each topic.</p><p>Team ClassMind</p>",
+        "options": {
+          "senderName": "ClassMind",
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "DRgaCn0YFkKdb0s9",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Backend: Revision Reminder": {
+      "main": [
+        [
+          {
+            "node": "One Item Per Student",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One Item Per Student": {
+      "main": [
+        [
+          {
+            "node": "Email Revision Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {}
+}

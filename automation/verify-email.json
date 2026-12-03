@@ -1,0 +1,66 @@
+{
+  "name": "ClassMind - Verify Email",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "classmind-verify-email",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "b0aa2e88-afa6-4ba4-8b7c-9b58868166a0",
+      "name": "Backend: Verify Email",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "1cca4472-9799-4405-a11f-86a0ce8d35d8"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.body.email }}",
+        "subject": "Your ClassMind verification code",
+        "emailType": "html",
+        "message": "=<p>Hi {{ $json.body.name }},</p><p>Welcome to ClassMind! Your email verification code is:</p><h2 style=\"letter-spacing:4px\">{{ $json.body.code }}</h2><p>Enter it on the sign-up page to activate your {{ $json.body.role }} account. It is valid for 15 minutes.</p><p>If you did not create a ClassMind account, ignore this email.</p><p>Team ClassMind</p>",
+        "options": {
+          "senderName": "ClassMind",
+          "appendAttribution": false
+        }
+      },
+      "id": "cd7036d2-9fbf-4626-88b2-71a7ed17b820",
+      "name": "Email Verification Code",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        224,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "DRgaCn0YFkKdb0s9",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Backend: Verify Email": {
+      "main": [
+        [
+          {
+            "node": "Email Verification Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

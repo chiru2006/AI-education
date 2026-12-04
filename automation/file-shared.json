@@ -1,0 +1,179 @@
+{
+  "name": "ClassMind - File Shared Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "classmind-file-shared",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "d9346365-145b-4b81-992e-fd66eea21152",
+      "name": "Backend: File Shared",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "b8ee7511-6546-48d0-b045-08501516efb7"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1",
+              "name": "title",
+              "type": "string",
+              "value": "={{ $json.body.title }}"
+            },
+            {
+              "id": "f2",
+              "name": "kind",
+              "type": "string",
+              "value": "={{ $json.body.kind || \"Notes\" }}"
+            },
+            {
+              "id": "f3",
+              "name": "subject",
+              "type": "string",
+              "value": "={{ $json.body.subject || \"\" }}"
+            },
+            {
+              "id": "f4",
+              "name": "class_name",
+              "type": "string",
+              "value": "={{ $json.body.class_name }}"
+            },
+            {
+              "id": "f5",
+              "name": "teacher",
+              "type": "string",
+              "value": "={{ $json.body.teacher || \"Your teacher\" }}"
+            },
+            {
+              "id": "f6",
+              "name": "filename",
+              "type": "string",
+              "value": "={{ $json.body.filename || \"\" }}"
+            },
+            {
+              "id": "f7",
+              "name": "site_url",
+              "type": "string",
+              "value": "={{ $json.body.site_url || \"\" }}"
+            },
+            {
+              "id": "f8",
+              "name": "subject_line",
+              "type": "string",
+              "value": "={{ \"New \" + ($json.body.kind || \"notes\").toLowerCase() + \" on ClassMind: \" + $json.body.title }}"
+            },
+            {
+              "id": "f9",
+              "name": "student_emails",
+              "type": "array",
+              "value": "={{ $json.body.student_emails || [] }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6ddab90c-a2e9-4fa3-9459-831f9ab64e44",
+      "name": "Build File Notification",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "id": "43d44a82-661e-4648-89f5-b9e5e13d3e63",
+      "name": "One Email Per Student",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1,
+      "position": [
+        464,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "student_emails",
+        "include": "allOtherFields",
+        "options": {
+          "destinationFieldName": "email"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject_line }}",
+        "emailType": "html",
+        "message": "=<p>Hi,</p><p>{{ $json.teacher }} shared a new <b>{{ $json.kind }}</b> with class {{ $json.class_name }}{{ $json.subject ? ' for ' + $json.subject : '' }}:</p><p style=\"font-size:16px\"><b>{{ $json.title }}</b><br><span style=\"color:#666\">{{ $json.filename }}</span></p><p>Open <b>Notes library \u2192 From teachers</b> to download it, or pick it in <b>Practice</b> to make a quiz from it.{{ $json.site_url ? '<br><a href=\"' + $json.site_url + '/student/library\">Open the Notes library</a>' : '' }}</p><p>Happy studying!<br>Team ClassMind</p>",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "ClassMind"
+        }
+      },
+      "id": "fed572cc-f88e-4a6d-a75a-818392181cb2",
+      "name": "Email Students",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        704,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "DRgaCn0YFkKdb0s9",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Backend: File Shared": {
+      "main": [
+        [
+          {
+            "node": "Build File Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build File Notification": {
+      "main": [
+        [
+          {
+            "node": "One Email Per Student",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One Email Per Student": {
+      "main": [
+        [
+          {
+            "node": "Email Students",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {}
+}

@@ -33,6 +33,7 @@ export default function TeacherLibrary() {
 
     let done = 0;
     let students = 0;
+    let emailed = false;
     const failed: string[] = [];
     for (const [i, file] of chosen.entries()) {
       setProgress(`Uploading ${i + 1} of ${chosen.length}: ${file.name}…`);
@@ -41,13 +42,14 @@ export default function TeacherLibrary() {
         const r = await uploadToLibrary(file, { title: chosen.length === 1 ? title : "", kind, subject, class_name: cls });
         done += 1;
         students = r.students;
+        emailed = emailed || r.emailed;
       } catch (err) {
         failed.push(`${file.name} (${(err as Error).message})`);
       }
     }
     setProgress("");
     if (done) {
-      setMsg({ ok: !failed.length, text: `${done} file${done > 1 ? "s" : ""} shared with ${cls.trim()} (${students} student${students === 1 ? "" : "s"} signed up).` + (failed.length ? ` Not uploaded: ${failed.join(", ")}` : "") });
+      setMsg({ ok: !failed.length, text: `${done} file${done > 1 ? "s" : ""} shared with ${cls.trim()} (${students} student${students === 1 ? "" : "s"} signed up).` + (emailed ? " Students were emailed." : "") + (failed.length ? ` Not uploaded: ${failed.join(", ")}` : "") });
       setChosen([]);
       setTitle("");
     } else {

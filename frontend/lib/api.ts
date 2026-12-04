@@ -134,6 +134,7 @@ export const submitAttempt = (quiz_id: string, answers: Record<string, number>, 
 
 export const myTests = () => call<{ tests: MyTest[] }>("/me/tests").then((r) => r.tests);
 export const myAttempts = () => call<{ attempts: Attempt[]; subjects: SubjectProgress[] }>("/me/attempts");
+export const clearPracticeHistory = () => call<{ removed: number }>("/me/attempts/practice", { method: "DELETE" });
 export const myGapReport = () =>
   call<{ topics: { topic: string; accuracy: number; status: string }[] }>("/me/gap-report").then((r) => r.topics);
 
@@ -270,7 +271,17 @@ export type InterviewReview = {
   mode: InterviewMode; level: number; answered: number; total: number; overall_score: number;
   correct: number; partly: number; wrong: number; questions: ReviewedQuestion[];
   strengths: string[]; improve: string[]; summary: string;
+  lagged?: LaggedArea[];      // where the student lagged: area, what went wrong, how to fix it
 };
+export type LaggedArea = { area: string; issue: string; fix: string };
 export const interviewReview = (b: {
   subject: string; lang: Lang; mode: InterviewMode; level: number; context: string; role: string; history: InterviewTurn[];
 }) => call<InterviewReview>("/interview/review", { body: b, timeoutMs: AI_TIMEOUT });
+
+// Past viva / interview report cards (saved automatically, newest first)
+export type HistoryItem = { id: string; mode: InterviewMode; level: number; subject: string; voice: string; created: string; review: InterviewReview };
+export const interviewHistory = () => call<{ history: HistoryItem[] }>("/interview/history").then((r) => r.history);
+export const saveInterviewReview = (b: { mode: InterviewMode; level: number; subject: string; review: InterviewReview }) =>
+  call<{ id: string }>("/interview/history", { body: b });
+export const deleteInterviewReview = (id: string) => call<{ status: string }>(`/interview/history/${id}`, { method: "DELETE" });
+export const clearInterviewHistory = () => call<{ removed: number }>("/interview/history", { method: "DELETE" });

@@ -25,6 +25,24 @@ export default function InterviewReport({ review }: { review: InterviewReview })
       </div>
       {review.summary && <p className="text-slate-700">{review.summary}</p>}
 
+      {/* where you lagged and what to do about it, shown first so it is not missed */}
+      {(review.lagged?.length ?? 0) > 0 ? (
+        <div className="rounded-xl border border-red-200 bg-red-50/60 p-4">
+          <p className="font-semibold text-red-800">Where you lagged · what to improve</p>
+          <ol className="mt-2 space-y-2">
+            {review.lagged!.map((l, i) => (
+              <li key={i} className="rounded-lg bg-white p-3">
+                <p className="font-semibold text-slate-800">{i + 1}. {l.area}</p>
+                {l.issue && <p className="mt-1 text-red-700"><strong>What went wrong:</strong> {l.issue}</p>}
+                {l.fix && <p className="mt-1 text-emerald-800"><strong>How to improve:</strong> {l.fix}</p>}
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : review.questions.length > 0 && review.wrong + review.partly === 0 ? (
+        <p className="rounded-lg bg-emerald-50 p-3 text-emerald-800">No weak areas in this session. Try the next level.</p>
+      ) : null}
+
       <ol className="space-y-3">
         {review.questions.map((q, i) => (
           <li key={i} className={`rounded-lg border p-3 ${STYLE[q.verdict].split(" ").slice(0, 2).join(" ")}`}>

@@ -13,7 +13,7 @@ export type ReviewItem = {
 export type QuizResult = { score: number; total: number; percent: number; topics: TopicScore[]; review: ReviewItem[] };
 
 export type MyTest = { test_id: string; title: string; quiz_id: string; due_date?: string | null; teacher: string; done: boolean; score?: number | null; total?: number | null };
-export type Attempt = { subject: string; quiz_id: string; test_id?: string | null; score: number; total: number; at: string };
+export type Attempt = { subject: string; quiz_id: string; test_id?: string | null; course_id?: string | null; score: number; total: number; at: string };
 export type SubjectProgress = { subject: string; average: number; attempts: number };
 
 export type AssignResponse = { test_id: string; quiz_id: string; status: string; students: number; emailed: boolean; automation_configured: boolean };

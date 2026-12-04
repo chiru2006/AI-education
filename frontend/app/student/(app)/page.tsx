@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";
-import { getQuiz, myAttempts, myTests } from "@/lib/api";
+import { clearPracticeHistory, getQuiz, myAttempts, myTests } from "@/lib/api";
 import { currentUser } from "@/lib/auth";
 import { save } from "@/lib/session";
 import { Attempt, MyTest, SubjectProgress } from "@/lib/types";
@@ -17,12 +17,26 @@ export default function StudentDashboard() {
   const [subjects, setSubjects] = useState<SubjectProgress[]>([]);
   const [error, setError] = useState("");
   const [opening, setOpening] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  function loadAttempts() {
+    myAttempts().then((r) => { setAttempts(r.attempts); setSubjects(r.subjects); }).catch((e) => setError(e.message));
+  }
 
   useEffect(() => {
     setOpening(null);
     myTests().then(setTests).catch((e) => setError(e.message));
-    myAttempts().then((r) => { setAttempts(r.attempts); setSubjects(r.subjects); }).catch((e) => setError(e.message));
+    loadAttempts();
   }, []);
+
+  // Delete only your own practice quizzes. Teacher tests and course progress stay.
+  async function clearPractice() {
+    if (!confirm("Clear your practice quiz history? Tests set by teachers and course progress are kept.")) return;
+    try {
+      await clearPracticeHistory();
+      loadAttempts();
+    } catch (e) { setError((e as Error).message); }
+  }
 
   async function start(t: MyTest) {
     setOpening(t.test_id);
@@ -75,14 +89,25 @@ export default function StudentDashboard() {
           {attempts === null ? <p className="text-sm text-slate-400">Loading…</p> : attempts.length === 0 ? (
             <p className="text-sm text-slate-500">No attempts yet. Start with a practice quiz.</p>
           ) : (
-            <ul className="space-y-2 text-sm">
-              {attempts.slice(0, 6).map((a, i) => (
-                <li key={i} className="flex items-center justify-between">
-                  <span>{a.subject}{a.test_id ? "" : " (practice)"}</span>
-                  <span className="font-semibold">{a.score}/{a.total}</span>
-                </li>
-              ))}
-            </ul>
+            <div className="space-y-3 text-sm">
+              <ul className="space-y-2">
+                {(showAll ? attempts : attempts.slice(0, 6)).map((a, i) => (
+                  <li key={i} className="flex items-center justify-between">
+                    <span>{a.subject}{a.test_id ? " (test)" : a.course_id ? " (course)" : " (practice)"}</span>
+                    <span className="font-semibold">{a.score}/{a.total}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap gap-3 text-xs font-medium">
+                {attempts.length > 6 && (
+                  <button onClick={() => setShowAll(!showAll)} className="text-indigo-600">{showAll ? "Show fewer" : `Show all ${attempts.length}`}</button>
+                )}
+                {attempts.some((a) => !a.test_id && !a.course_id) && (
+                  <button onClick={clearPractice} className="text-red-600">Clear practice history</button>
+                )}
+                <Link href="/student/interview" className="text-slate-500">Viva &amp; interview history →</Link>
+              </div>
+            </div>
           )}
         </Card>
       </div>

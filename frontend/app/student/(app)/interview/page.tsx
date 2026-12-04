@@ -2,8 +2,10 @@
 import { useEffect, useRef, useState } from "react";
 import Card from "@/components/Card";
 import FreeInterview from "@/components/FreeInterview";
+import InterviewHistory from "@/components/InterviewHistory";
+import InterviewReport from "@/components/InterviewReport";
 import NotesInput from "@/components/NotesInput";
-import { classNotes, getMyNote, InterviewMode, interviewPrepare, myAttempts, myGapReport, myNotes } from "@/lib/api";
+import { classNotes, getMyNote, InterviewMode, interviewPrepare, InterviewReview, LaggedArea, myAttempts, myGapReport, myNotes, ReviewedQuestion, saveInterviewReview } from "@/lib/api";
 import { currentUser } from "@/lib/auth";
 import { ClassNotes, Lang, LANGS, Note } from "@/lib/types";
 
@@ -40,6 +42,40 @@ function freeRemembered() {
   try { return Number(localStorage.getItem(FREE_KEY) || 0) > Date.now(); } catch { return false; }
 }
 
+// The ElevenLabs agent calls its "show_review" tool at the end of the session with the written review.
+// Turn what it sends into the same report shape the free voice mode uses.
+type AgentReview = {
+  overall_score?: number; summary?: string; strengths?: string; improve?: string;
+  questions?: Partial<ReviewedQuestion>[]; lagged?: Partial<LaggedArea>[];
+};
+
+function toReview(params: AgentReview, mode: InterviewMode, level: number): InterviewReview {
+  const questions: ReviewedQuestion[] = (params.questions ?? []).map((q) => {
+    const verdict = String(q.verdict ?? "").toLowerCase();
+    return {
+      question: String(q.question ?? ""),
+      your_answer: String(q.your_answer ?? ""),
+      verdict: verdict.includes("part") ? "partly correct" : verdict.startsWith("correct") ? "correct" : "wrong",
+      marks: Math.max(0, Math.min(10, Math.round(Number(q.marks) || 0))),
+      what_was_right: String(q.what_was_right ?? ""),
+      what_was_missing: String(q.what_was_missing ?? ""),
+      model_answer: String(q.model_answer ?? ""),
+    };
+  });
+  const average = questions.length ? questions.reduce((sum, q) => sum + q.marks, 0) / questions.length : Number(params.overall_score) || 0;
+  const list = (text?: string) => (text ?? "").split("|").map((x) => x.trim()).filter(Boolean);
+  return {
+    mode, level, answered: questions.length, total: level === 3 ? 6 : 5,
+    overall_score: Math.round(average * 10) / 10,          // always matches the marks in the table
+    correct: questions.filter((q) => q.verdict === "correct").length,
+    partly: questions.filter((q) => q.verdict === "partly correct").length,
+    wrong: questions.filter((q) => q.verdict === "wrong").length,
+    questions, strengths: list(params.strengths), improve: list(params.improve), summary: String(params.summary ?? ""),
+    lagged: (params.lagged ?? []).filter((l) => l && (l.area || l.issue))
+      .map((l) => ({ area: String(l.area ?? ""), issue: String(l.issue ?? ""), fix: String(l.fix ?? "") })),
+  };
+}
+
 type Source = { key: string; label: string; group: string; load: () => Promise<{ title: string; text: string }> };
 
 export default function Interview() {
@@ -66,6 +102,8 @@ export default function Interview() {
   const [started, setStarted] = useState(false);
   const [info, setInfo] = useState("");
   const [error, setError] = useState("");
+  const [review, setReview] = useState<InterviewReview | null>(null);   // written report from the ElevenLabs examiner
+  const [historyKey, setHistoryKey] = useState(0);                         // bump to reload the history list
 
   useEffect(() => {
     setStarted(false); setPreparing(false);
@@ -90,7 +128,7 @@ export default function Interview() {
 
   function reset() {
     if (box.current) box.current.innerHTML = "";
-    setStarted(false); setContext(""); setContextSource(""); setInfo("");
+    setStarted(false); setContext(""); setContextSource(""); setInfo(""); setReview(null);
   }
 
   function switchToFree(reason: string) {
@@ -163,6 +201,21 @@ export default function Interview() {
       weak_topics: mode === "viva" && weak.length ? weak.slice(0, 5).join(", ") : "none",
       context: ctx.slice(0, 3000),
     }));
+    // let the agent show its written report on this page (its "show_review" client tool)
+    el.addEventListener("elevenlabs-convai:call", (event) => {
+      const detail = (event as CustomEvent<{ config: { clientTools?: Record<string, (p: AgentReview) => string> } }>).detail;
+      detail.config.clientTools = {
+        ...(detail.config.clientTools ?? {}),
+        show_review: (params: AgentReview) => {
+          const report = toReview(params, mode, level);
+          setReview(report);
+          saveInterviewReview({ mode, level, subject: (topic || "").slice(0, 120), review: report })
+            .then(() => setHistoryKey((k) => k + 1)).catch(() => null);
+          return "The report is shown on the student's screen.";
+        },
+      };
+    });
+    setReview(null);
     box.current.appendChild(el);
   }
 
@@ -257,15 +310,25 @@ export default function Interview() {
         )}
         {started && voice === "premium" && (
           <div className="space-y-2 text-sm text-slate-600">
-            <p>Click <span className="font-semibold">Start</span> at the bottom right of the screen and speak your answers. It ends with your score and what to improve.</p>
+            <p>Click <span className="font-semibold">Start</span> at the bottom right of the screen and speak your answers. At the end your <strong>written report card</strong> (score, where you lagged and what to improve) appears here; nothing is read aloud. To stop early, say &quot;please end and give my review&quot;.</p>
             <button onClick={() => switchToFree("Switched to free voice mode.")} className="text-xs font-medium text-indigo-600 underline">Voice not starting or out of free minutes? Switch to free voice mode</button>
           </div>
         )}
         <div ref={box} className={voice === "premium" ? "" : "hidden"} />
+        {review && voice === "premium" && (
+          <div className="mt-4 border-t border-slate-100 pt-4">
+            <h3 className="mb-3 text-base font-semibold">Your report card</h3>
+            <InterviewReport review={review} />
+          </div>
+        )}
         {started && voice === "free" && (
           <FreeInterview key={`${mode}-${level}-${lang}-${context.length}`} subject={topicLabel} weak={mode === "viva" ? weak.slice(0, 5).join(", ") : ""} lang={lang}
-            mode={mode} level={level} context={context} role={role.trim()} onExit={() => { try { localStorage.removeItem(FREE_KEY); } catch { /* ignore */ } setVoice("premium"); reset(); }} />
+            mode={mode} level={level} context={context} role={role.trim()} onReviewed={() => setHistoryKey((k) => k + 1)} onExit={() => { try { localStorage.removeItem(FREE_KEY); } catch { /* ignore */ } setVoice("premium"); reset(); }} />
         )}
+      </Card>
+
+      <Card title="My report history">
+        <InterviewHistory reloadKey={historyKey} />
       </Card>
     </div>
   );

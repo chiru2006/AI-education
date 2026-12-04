@@ -21,8 +21,9 @@ function pickVoice(lang: Lang) {
   return voices.find((v) => v.lang.toLowerCase() === code) || voices.find((v) => v.lang.toLowerCase().startsWith(lang)) || null;
 }
 
-export default function FreeInterview({ subject, weak, lang, mode, level, context, role, onExit }: {
+export default function FreeInterview({ subject, weak, lang, mode, level, context, role, onExit, onReviewed }: {
   subject: string; weak: string; lang: Lang; mode: InterviewMode; level: number; context: string; role: string; onExit?: () => void;
+  onReviewed?: () => void;   // the server saved the report to history
 }) {
   const [history, setHistory] = useState<InterviewTurn[]>([]);
   const [phase, setPhase] = useState<"idle" | "thinking" | "speaking" | "listening" | "done">("idle");
@@ -133,6 +134,7 @@ export default function FreeInterview({ subject, weak, lang, mode, level, contex
       const r = await interviewReview({ subject, lang, mode, level, context, role, history: histRef.current });
       setReview(r);
       setPhase("done");
+      onReviewed?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {

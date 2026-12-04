@@ -230,7 +230,7 @@ export const interviewTurn = (b: {
 // Library: files saved on the server (teachers share with a class; students' files are private)
 // ---------------------------------------------------------------------
 
-export type UploadedFile = LibraryFile & { figures: number; scanned_pages: number; text: string; students: number };
+export type UploadedFile = LibraryFile & { figures: number; scanned_pages: number; text: string; students: number; emailed: boolean };
 
 export function uploadToLibrary(file: File, info: { title?: string; kind?: string; subject?: string; class_name?: string } = {}) {
   const form = new FormData();

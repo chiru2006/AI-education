@@ -6,3 +6,4 @@ httpx
 pypdf
 python-multipart
 Pillow
+pg8000

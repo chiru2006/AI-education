@@ -1,9 +1,11 @@
 "use client";
+// Weekly AI quizzes: upload notes once, and one quiz is released to the class every week.
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";
 import NotesInput from "@/components/NotesInput";
 import { createSchedule, deleteSchedule, mySchedules, runScheduleNow, toggleSchedule } from "@/lib/api";
 import { Lang, LANGS, Schedule } from "@/lib/types";
+import { load, save } from "@/lib/session";
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
@@ -28,7 +30,11 @@ export default function WeeklyQuizzes() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   function refresh() { mySchedules().then(setList).catch((e) => setMsg({ ok: false, text: e.message })); }
-  useEffect(() => { setBusy(false); setWorking(null); refresh(); }, []);
+  useEffect(() => {
+    setBusy(false); setWorking(null); refresh();
+    const pre = load<{ title: string; class_name: string; text: string }>("weekly_prefill");
+    if (pre) { setTitle(pre.title); setCls(pre.class_name); setNotes(pre.text); save("weekly_prefill", null); }
+  }, []);
 
   async function create() {
     setMsg(null);

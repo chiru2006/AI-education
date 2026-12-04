@@ -1,8 +1,9 @@
+// Shapes of the data the backend sends (quizzes, courses, notes, tests ...), shared by all pages.
 export type Role = "student" | "teacher";
 export type User = { email: string; name: string; role: Role; class_name?: string | null };
 
 export type Question = { id: string; text: string; options: string[]; topic: string; image?: string | null };
-export type Quiz = { quiz_id: string; subject: string; source: "ai" | "notes" | "bank"; questions: Question[] };
+export type Quiz = { quiz_id: string; subject: string; source: "ai" | "notes"; questions: Question[] };
 
 export type TopicScore = { topic: string; accuracy: number; status?: "weak" | "strong" };
 export type ReviewItem = { text: string; chosen: string | null; correct: string; ok: boolean; topic: string; image?: string | null };
@@ -54,6 +55,9 @@ export type Schedule = {
   parts: { week: number; title: string }[]; tests: { week: number; test_id: string; title: string }[]; last_error?: string | null;
 };
 export type ClassNotes = {
-  notes_id: string; title: string; teacher: string; weeks: number; released: number; status: string; next_quiz: string | null; day: string; time: string;
+  notes_id: string; kind?: "notes" | "weekly"; title: string; teacher: string; weeks: number; released: number; status: string; next_quiz: string | null; day: string; time: string;
   parts: { week: number; title: string; key_terms: string[]; text: string }[];
 };
+
+// ---- Teacher subject notes ----
+export type Material = { material_id: string; title: string; class_name: string; parts: string[]; characters: number; figures: number; created: string };

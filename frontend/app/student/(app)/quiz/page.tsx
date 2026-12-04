@@ -1,4 +1,5 @@
 "use client";
+// Taking a quiz: one question at a time with its picture, then submit.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";

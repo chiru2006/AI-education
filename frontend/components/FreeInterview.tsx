@@ -1,6 +1,9 @@
 "use client";
+// Free voice examiner (used when ElevenLabs is unavailable).
+// The browser speaks each question (speechSynthesis) and listens to the answer (speech recognition);
+// the backend's AI (/interview/turn) decides what the examiner says next.
 import { useEffect, useRef, useState } from "react";
-import { interviewTurn, InterviewReply, InterviewTurn } from "@/lib/api";
+import { interviewTurn, InterviewMode, InterviewReply, InterviewTurn } from "@/lib/api";
 import { Lang } from "@/lib/types";
 
 // Free voice mode: the browser speaks (speechSynthesis) and listens (speech recognition);
@@ -17,12 +20,15 @@ function pickVoice(lang: Lang) {
   return voices.find((v) => v.lang.toLowerCase() === code) || voices.find((v) => v.lang.toLowerCase().startsWith(lang)) || null;
 }
 
-export default function FreeInterview({ subject, weak, lang, onExit }: { subject: string; weak: string; lang: Lang; onExit?: () => void }) {
+export default function FreeInterview({ subject, weak, lang, mode, level, context, role, onExit }: {
+  subject: string; weak: string; lang: Lang; mode: InterviewMode; level: number; context: string; role: string; onExit?: () => void;
+}) {
   const [history, setHistory] = useState<InterviewTurn[]>([]);
   const [phase, setPhase] = useState<"idle" | "thinking" | "speaking" | "listening" | "done">("idle");
   const [heard, setHeard] = useState("");
   const [typed, setTyped] = useState("");
   const [qn, setQn] = useState(0);
+  const [total, setTotal] = useState(level === 3 ? 6 : 5);
   const [result, setResult] = useState<InterviewReply | null>(null);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -85,11 +91,12 @@ export default function FreeInterview({ subject, weak, lang, onExit }: { subject
     setPhase("thinking");
     setError("");
     try {
-      const r = await interviewTurn({ subject, weak_topics: weak, lang, history: h });
+      const r = await interviewTurn({ subject, weak_topics: weak, lang, mode, level, context, role, history: h });
       const next = [...h, { role: "interviewer" as const, text: r.say }];
       histRef.current = next;
       setHistory(next);
       setQn(r.question_number);
+      if (r.total) setTotal(r.total);
       if (r.finished) {
         setResult(r);
         speak(r.say, () => setPhase("done"));
@@ -118,7 +125,7 @@ export default function FreeInterview({ subject, weak, lang, onExit }: { subject
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700">Free voice mode · no ElevenLabs minutes used</span>
-        {started && phase !== "done" && <span className="text-slate-500">Question {qn} of 5</span>}
+        {started && phase !== "done" && <span className="text-slate-500">Question {qn} of {total}</span>}
       </div>
 
       {!started && (
@@ -126,7 +133,7 @@ export default function FreeInterview({ subject, weak, lang, onExit }: { subject
           <p className="text-sm text-slate-600">Your browser reads each question aloud and listens to your answer. Best in Chrome or Edge. Allow the microphone when asked.</p>
           {!canListen && <p className="text-xs text-amber-700">This browser cannot listen, so you will type your answers.</p>}
           <button onClick={() => turn([])} disabled={phase === "thinking"} className="w-full rounded-lg bg-emerald-600 py-2 text-sm font-semibold text-white disabled:opacity-60">
-            {phase === "thinking" ? "Starting…" : "Start free interview"}
+            {phase === "thinking" ? "Starting…" : mode === "viva" ? "Start free viva" : "Start free interview"}
           </button>
         </div>
       )}
@@ -169,8 +176,8 @@ export default function FreeInterview({ subject, weak, lang, onExit }: { subject
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
           <p className="text-3xl font-extrabold text-emerald-700">{result.score_out_of_10 ?? "–"}/10</p>
           {result.strengths.length > 0 && <p className="mt-2"><strong>Did well:</strong> {result.strengths.join("; ")}</p>}
-          {result.revise_topics.length > 0 && <p className="mt-1"><strong>Revise first:</strong> {result.revise_topics.join("; ")}</p>}
-          <button onClick={() => { setHistory([]); histRef.current = []; setResult(null); setPhase("idle"); }} className="mt-3 rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white">New interview</button>
+          {result.revise_topics.length > 0 && <p className="mt-1"><strong>{mode === "viva" ? "Revise first:" : "Improve first:"}</strong> {result.revise_topics.join("; ")}</p>}
+          <button onClick={() => { setHistory([]); histRef.current = []; setResult(null); setPhase("idle"); }} className="mt-3 rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white">{mode === "viva" ? "New viva" : "New interview"}</button>
         </div>
       )}
       {onExit && <button onClick={onExit} className="text-xs text-slate-500 underline">Try the ElevenLabs voice again</button>}

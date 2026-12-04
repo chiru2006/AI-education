@@ -1,4 +1,5 @@
 "use client";
+// One course: 4 parts unlocked one after another, then the Part 5 final and the subject report.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";

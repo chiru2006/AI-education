@@ -2,70 +2,141 @@
 import { useEffect, useRef, useState } from "react";
 import Card from "@/components/Card";
 import FreeInterview from "@/components/FreeInterview";
-import { myAttempts, myGapReport } from "@/lib/api";
+import NotesInput from "@/components/NotesInput";
+import { classNotes, getMyNote, InterviewMode, interviewPrepare, myAttempts, myGapReport, myNotes } from "@/lib/api";
 import { currentUser } from "@/lib/auth";
-import { Lang, LANGS } from "@/lib/types";
+import { ClassNotes, Lang, LANGS, Note } from "@/lib/types";
 
-// Premium voice: ElevenLabs agent "ClassMind Mock Interviewer". If it cannot load (or the free minutes run out),
-// the page switches to Free voice mode (browser voice + ClassMind AI: Gemini, then local Ollama).
+// Viva (from notes) and Job interview (from resume), 3 difficulty levels.
+// Premium voice: ElevenLabs agent. If it cannot load (or minutes run out) the page switches to
+// Free voice mode (browser voice + ClassMind AI: Gemini, then a second cloud AI, then local Ollama).
 const AGENT_ID = process.env.NEXT_PUBLIC_ELEVENLABS_AGENT_ID || "agent_0201m8y2dtsxfynsr4evkp3z08r3";
 const WIDGET_SRC = "https://unpkg.com/@elevenlabs/convai-widget-embed";
 const FREE_KEY = "cm_voice_free_until";
 
-const FIRST: Record<Lang, (n: string, s: string) => string> = {
-  en: (n, s) => `Hi ${n}, I'm your ClassMind interviewer. Today we'll do a short viva on ${s}. I'll ask one question at a time, so take your time and explain your thinking. Ready to begin?`,
-  hi: (n, s) => `नमस्ते ${n}, मैं आपका ClassMind interviewer हूँ। आज हम ${s} पर एक छोटा viva करेंगे। मैं एक-एक करके सवाल पूछूँगा, आराम से सोचकर जवाब दीजिए। शुरू करें?`,
-  kn: (n, s) => `ನಮಸ್ಕಾರ ${n}, ನಾನು ನಿಮ್ಮ ClassMind interviewer. ಇಂದು ನಾವು ${s} ಬಗ್ಗೆ ಒಂದು ಚಿಕ್ಕ viva ಮಾಡೋಣ. ನಾನು ಒಂದೊಂದೇ ಪ್ರಶ್ನೆ ಕೇಳುತ್ತೇನೆ, ಯೋಚಿಸಿ ಉತ್ತರಿಸಿ. ಪ್ರಾರಂಭಿಸೋಣವೇ?`,
-};
+const LEVELS = [
+  { n: 1, name: "Level 1 · Basic", desc: "Clear questions on fundamentals and definitions." },
+  { n: 2, name: "Level 2 · Intermediate", desc: "Why/how questions, comparisons, examples and follow-ups." },
+  { n: 3, name: "Level 3 · Advanced", desc: "Twisted, tricky and scenario questions; your answers get challenged." },
+];
+
+function firstMessage(mode: InterviewMode, lang: Lang, name: string, topic: string, level: number) {
+  if (mode === "viva") {
+    return {
+      en: `Hi ${name}, I'm your ClassMind examiner. Today we'll do a level ${level} viva on ${topic}, based on your notes. I'll ask one question at a time, so take your time and explain your thinking. Ready to begin?`,
+      hi: `नमस्ते ${name}, मैं आपका ClassMind examiner हूँ। आज हम आपके notes के आधार पर ${topic} पर level ${level} का viva करेंगे। मैं एक-एक करके सवाल पूछूँगा, आराम से सोचकर जवाब दीजिए। शुरू करें?`,
+      kn: `ನಮಸ್ಕಾರ ${name}, ನಾನು ನಿಮ್ಮ ClassMind examiner. ಇಂದು ನಿಮ್ಮ notes ಆಧಾರದ ಮೇಲೆ ${topic} ಬಗ್ಗೆ level ${level} viva ಮಾಡೋಣ. ನಾನು ಒಂದೊಂದೇ ಪ್ರಶ್ನೆ ಕೇಳುತ್ತೇನೆ, ಯೋಚಿಸಿ ಉತ್ತರಿಸಿ. ಪ್ರಾರಂಭಿಸೋಣವೇ?`,
+    }[lang];
+  }
+  const role = topic ? ` for the ${topic} role` : "";
+  return {
+    en: `Hi ${name}, I'm your ClassMind interviewer. This is a level ${level} mock interview${role}. I've gone through your resume, and I'll ask one question at a time. Ready to begin?`,
+    hi: `नमस्ते ${name}, मैं आपका ClassMind interviewer हूँ। यह${topic ? ` ${topic} role के लिए` : ""} level ${level} का mock interview है। मैंने आपका resume देखा है, मैं एक-एक करके सवाल पूछूँगा। शुरू करें?`,
+    kn: `ನಮಸ್ಕಾರ ${name}, ನಾನು ನಿಮ್ಮ ClassMind interviewer. ಇದು${topic ? ` ${topic} role ಗಾಗಿ` : ""} level ${level} mock interview. ನಾನು ನಿಮ್ಮ resume ನೋಡಿದ್ದೇನೆ, ಒಂದೊಂದೇ ಪ್ರಶ್ನೆ ಕೇಳುತ್ತೇನೆ. ಪ್ರಾರಂಭಿಸೋಣವೇ?`,
+  }[lang];
+}
 
 function freeRemembered() {
   try { return Number(localStorage.getItem(FREE_KEY) || 0) > Date.now(); } catch { return false; }
 }
 
+type Source = { key: string; label: string; group: string; load: () => Promise<{ title: string; text: string }> };
+
 export default function Interview() {
   const user = currentUser();
   const box = useRef<HTMLDivElement>(null);
-  const [subjects, setSubjects] = useState<string[]>([]);
-  const [subject, setSubject] = useState("");
-  const [weak, setWeak] = useState<string[]>([]);
+  const [mode, setMode] = useState<InterviewMode>("viva");
+  const [level, setLevel] = useState(1);
   const [lang, setLang] = useState<Lang>("en");
-  const [mode, setMode] = useState<"premium" | "free">("premium");
+  const [voice, setVoice] = useState<"premium" | "free">("premium");
+  // viva
+  const [subject, setSubject] = useState("");
+  const [subjects, setSubjects] = useState<string[]>([]);
+  const [weak, setWeak] = useState<string[]>([]);
+  const [sources, setSources] = useState<Source[]>([]);
+  const [sourceKey, setSourceKey] = useState("upload");
+  const [vivaText, setVivaText] = useState("");
+  // interview
+  const [role, setRole] = useState("");
+  const [resume, setResume] = useState("");
+  // session
+  const [context, setContext] = useState("");
+  const [contextSource, setContextSource] = useState<"ai" | "text" | "">("");
+  const [preparing, setPreparing] = useState(false);
   const [started, setStarted] = useState(false);
   const [info, setInfo] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
-    setStarted(false);
-    if (freeRemembered()) { setMode("free"); setInfo("Using free voice mode (the ElevenLabs voice was unavailable recently)."); }
-    myAttempts().then((r) => {
-      const s = r.subjects.map((x) => x.subject);
-      setSubjects(s);
-      if (s[0]) setSubject((cur) => cur || s[0]);
-    }).catch((e) => setError(e.message));
+    setStarted(false); setPreparing(false);
+    if (freeRemembered()) setVoice("free");
+    myAttempts().then((r) => setSubjects(r.subjects.map((x) => x.subject))).catch(() => null);
     myGapReport().then((t) => setWeak(t.filter((x) => x.status === "weak").map((x) => `${x.topic} (${x.accuracy}%)`))).catch(() => null);
+    Promise.all([myNotes().catch(() => [] as Note[]), classNotes().catch(() => [] as ClassNotes[])]).then(([mine, cls]) => {
+      const list: Source[] = [];
+      for (const c of cls) {
+        list.push({ key: `c:${c.notes_id}`, group: "Class notes from teachers", label: `${c.title} (all ${c.kind === "notes" ? "parts" : "weeks"})`,
+          load: async () => ({ title: c.title, text: c.parts.map((p) => p.text).join("\n\n") }) });
+        for (const p of c.parts) {
+          list.push({ key: `c:${c.notes_id}:${p.week}`, group: "Class notes from teachers", label: `${c.title} – ${c.kind === "notes" ? "Part" : "Week"} ${p.week}: ${p.title}`,
+            load: async () => ({ title: `${c.title} – ${p.title}`, text: p.text }) });
+        }
+      }
+      for (const n of mine) list.push({ key: `m:${n.note_id}`, group: "My saved notes", label: n.title, load: () => getMyNote(n.note_id) });
+      setSources(list);
+      if (list[0]) setSourceKey(list[0].key);
+    });
   }, []);
 
-  function switchToFree(reason: string, remember = true) {
-    if (remember) { try { localStorage.setItem(FREE_KEY, String(Date.now() + 6 * 3600 * 1000)); } catch { /* ignore */ } }
+  function reset() {
     if (box.current) box.current.innerHTML = "";
-    setMode("free");
-    setStarted(true);
+    setStarted(false); setContext(""); setContextSource(""); setInfo("");
+  }
+
+  function switchToFree(reason: string) {
+    try { localStorage.setItem(FREE_KEY, String(Date.now() + 6 * 3600 * 1000)); } catch { /* ignore */ }
+    if (box.current) box.current.innerHTML = "";
+    setVoice("free");
     setInfo(reason);
   }
 
-  function backToPremium() {
-    try { localStorage.removeItem(FREE_KEY); } catch { /* ignore */ }
-    setMode("premium");
-    setStarted(false);
-    setInfo("");
+  async function prepare() {
+    setError(""); setInfo("");
+    let text = "", topic = "";
+    try {
+      if (mode === "viva") {
+        if (sourceKey === "upload") {
+          text = vivaText;
+          topic = subject.trim();
+        } else {
+          const s = sources.find((x) => x.key === sourceKey);
+          if (!s) return setError("Choose the notes for your viva.");
+          const n = await s.load();
+          text = n.text;
+          topic = subject.trim() || n.title;
+          if (!subject.trim()) setSubject(n.title);
+        }
+        if (text.trim().length < 30) return setError("Choose notes, or upload / paste your notes for the viva.");
+      } else {
+        text = resume;
+        topic = role.trim();
+        if (text.trim().length < 30) return setError("Upload your resume (PDF or photo) or paste it.");
+      }
+      setPreparing(true);
+      const r = await interviewPrepare({ mode, text, subject: topic, role: role.trim() });
+      setContext(r.context);
+      setContextSource(r.source);
+      start(r.context, topic);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPreparing(false);
+    }
   }
 
-  function start() {
-    setError("");
-    setInfo("");
-    if (!subject.trim()) return setError("Choose or type the subject for the interview.");
-    if (mode === "free") { setStarted(true); return; }
-    if (!box.current) return;
+  function start(ctx: string, topic: string) {
+    setStarted(true);
+    if (voice === "free" || !box.current) return;
     let failed = false;
     if (!document.querySelector(`script[src="${WIDGET_SRC}"]`)) {
       const s = document.createElement("script");
@@ -74,7 +145,6 @@ export default function Interview() {
       s.onerror = () => { failed = true; switchToFree("The ElevenLabs voice could not load, so we switched to free voice mode automatically."); };
       document.body.appendChild(s);
     }
-    // if the widget doesn't appear in 12 seconds (blocked, offline, service down), switch automatically
     const timer = setTimeout(() => {
       if (!failed && !customElements.get("elevenlabs-convai")) switchToFree("The ElevenLabs voice did not respond, so we switched to free voice mode automatically.");
     }, 12000);
@@ -84,62 +154,117 @@ export default function Interview() {
     el.setAttribute("agent-id", AGENT_ID);
     el.setAttribute("variant", "full");
     el.setAttribute("override-language", lang);
-    el.setAttribute("override-first-message", FIRST[lang](user?.name || "Student", subject.trim()));
+    el.setAttribute("override-first-message", firstMessage(mode, lang, user?.name || "Student", topic || (mode === "viva" ? "your subject" : ""), level));
     el.setAttribute("dynamic-variables", JSON.stringify({
       student_name: user?.name || "Student",
-      subject: subject.trim(),
-      weak_topics: weak.length ? weak.slice(0, 5).join(", ") : "none yet",
+      session_type: mode,
+      subject: topic || (mode === "viva" ? "the subject in the notes" : "a software / engineering role"),
+      level: String(level),
+      weak_topics: mode === "viva" && weak.length ? weak.slice(0, 5).join(", ") : "none",
+      context: ctx.slice(0, 3000),
     }));
     box.current.appendChild(el);
-    setStarted(true);
   }
 
+  const groups = Array.from(new Set(sources.map((s) => s.group)));
+  const topicLabel = mode === "viva" ? subject.trim() || sources.find((s) => s.key === sourceKey)?.label || "" : role.trim();
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="mx-auto max-w-3xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold">AI Mock Interview</h1>
-        <p className="text-sm text-slate-500">A spoken viva with an AI interviewer. It asks 5 questions, focusing on your weak topics, then gives you a score and feedback.</p>
+        <h1 className="text-2xl font-bold">Viva & Interview practice</h1>
+        <p className="text-sm text-slate-500">Talk to an AI examiner. Practise a <strong>viva</strong> on your notes, or a <strong>job interview</strong> on your resume, at three difficulty levels.</p>
       </div>
-      <Card title="1. Choose the subject and language">
+
+      <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1 text-sm font-semibold">
+        {([["viva", "🎓 Viva (from notes)"], ["interview", "💼 Job interview (from resume)"]] as const).map(([m, label]) => (
+          <button key={m} onClick={() => { setMode(m); reset(); }} className={`rounded-lg py-2 ${mode === m ? "bg-white shadow-sm" : "text-slate-500"}`}>{label}</button>
+        ))}
+      </div>
+
+      <Card title={mode === "viva" ? "1. Choose your notes" : "1. Add your resume"}>
         <div className="space-y-3 text-sm">
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <input list="cm-subjects" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. DBMS" className="w-full rounded-lg border border-slate-300 px-3 py-2" />
-              <datalist id="cm-subjects">{subjects.map((s) => <option key={s} value={s} />)}</datalist>
+          {mode === "viva" ? (
+            <>
+              <label className="block font-medium">Notes for the viva
+                <select value={sourceKey} onChange={(e) => { setSourceKey(e.target.value); reset(); }} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2">
+                  {groups.map((g) => (
+                    <optgroup key={g} label={g}>
+                      {sources.filter((s) => s.group === g).map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                    </optgroup>
+                  ))}
+                  <option value="upload">Upload or paste new notes…</option>
+                </select>
+              </label>
+              {sourceKey === "upload" && <NotesInput value={vivaText} onChange={setVivaText} label="Notes" />}
+              <label className="block font-medium">Subject (optional)
+                <input list="cm-subjects" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. DBMS" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
+                <datalist id="cm-subjects">{subjects.map((s) => <option key={s} value={s} />)}</datalist>
+              </label>
+              {weak.length > 0 && <p className="text-xs text-slate-500">Your weak topics (asked first if they are in these notes): {weak.slice(0, 5).join(", ")}</p>}
+            </>
+          ) : (
+            <>
+              <label className="block font-medium">Role you are preparing for (optional)
+                <input value={role} onChange={(e) => setRole(e.target.value)} placeholder="e.g. Software Engineer Intern, Data Analyst" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
+              </label>
+              <NotesInput value={resume} onChange={setResume} label="Resume" />
+              <p className="text-xs text-slate-500">Your resume is only used for this practice interview and is not shown to teachers.</p>
+            </>
+          )}
+        </div>
+      </Card>
+
+      <Card title="2. Difficulty, language and voice">
+        <div className="space-y-4 text-sm">
+          <div className="grid gap-2 sm:grid-cols-3">
+            {LEVELS.map((l) => (
+              <button key={l.n} onClick={() => { setLevel(l.n); reset(); }}
+                className={`rounded-xl border p-3 text-left ${level === l.n ? (l.n === 3 ? "border-red-500 bg-red-50" : l.n === 2 ? "border-amber-500 bg-amber-50" : "border-emerald-500 bg-emerald-50") : "border-slate-200 hover:bg-slate-50"}`}>
+                <span className="block font-semibold">{l.name}</span>
+                <span className="block text-xs text-slate-600">{l.desc}</span>
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="font-medium">Language
+              <select value={lang} onChange={(e) => { setLang(e.target.value as Lang); reset(); }} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" aria-label="Interview language">
+                {LANGS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
+              </select>
+            </label>
+            <div>
+              <span className="font-medium">Voice</span>
+              <div className="mt-1 flex gap-1 rounded-lg bg-slate-100 p-1 text-xs font-medium">
+                <button onClick={() => { try { localStorage.removeItem(FREE_KEY); } catch { /* ignore */ } setVoice("premium"); reset(); }} className={`flex-1 rounded-md py-1.5 ${voice === "premium" ? "bg-white shadow-sm" : "text-slate-500"}`}>Premium (ElevenLabs)</button>
+                <button onClick={() => { setVoice("free"); reset(); }} className={`flex-1 rounded-md py-1.5 ${voice === "free" ? "bg-white shadow-sm" : "text-slate-500"}`}>Free voice</button>
+              </div>
             </div>
-            <select value={lang} onChange={(e) => setLang(e.target.value as Lang)} className="rounded-lg border border-slate-300 px-3 py-2" aria-label="Interview language">
-              {LANGS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
-            </select>
           </div>
-          <p className="text-slate-600">
-            <span className="font-medium">Your weak topics:</span>{" "}
-            {weak.length ? weak.slice(0, 5).join(", ") : "none yet (take a quiz first for a more personal interview)"}
-          </p>
-          <div className="flex gap-2 rounded-lg bg-slate-100 p-1 text-xs font-medium">
-            <button onClick={() => { backToPremium(); }} className={`flex-1 rounded-md py-1.5 ${mode === "premium" ? "bg-white shadow-sm" : "text-slate-500"}`}>Premium voice (ElevenLabs)</button>
-            <button onClick={() => { setMode("free"); setStarted(false); }} className={`flex-1 rounded-md py-1.5 ${mode === "free" ? "bg-white shadow-sm" : "text-slate-500"}`}>Free voice mode</button>
-          </div>
-          <p className="text-xs text-slate-500">Allow microphone access when your browser asks. Use headphones in a noisy room.</p>
           {error && <p className="text-red-600">{error}</p>}
-          <button onClick={start} className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-700">
-            {started ? "Restart with these settings" : "Prepare interview"}
+          <button onClick={prepare} disabled={preparing} className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-60">
+            {preparing ? (mode === "viva" ? "Reading your notes…" : "Reading your resume…") : started ? "Prepare again" : mode === "viva" ? "Prepare viva" : "Prepare interview"}
           </button>
         </div>
       </Card>
-      <Card title="2. Talk to the interviewer">
+
+      <Card title="3. Talk to the examiner">
         {info && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{info}</p>}
-        {!started && <p className="text-sm text-slate-500">Prepare the interview first.</p>}
-        {started && mode === "premium" && (
+        {!started && <p className="text-sm text-slate-500">Prepare the session first. Allow microphone access when your browser asks; use headphones in a noisy room.</p>}
+        {started && context && (
+          <details className="mb-3 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+            <summary className="cursor-pointer font-medium">{mode === "viva" ? "What the examiner will ask from" : "What the interviewer read from your resume"} {contextSource === "ai" ? "(AI summary)" : "(the AI was busy, so the beginning of your text is used)"}</summary>
+            <p className="mt-2 whitespace-pre-line">{context}</p>
+          </details>
+        )}
+        {started && voice === "premium" && (
           <div className="space-y-2 text-sm text-slate-600">
-            <p>Click <span className="font-semibold">Start interview</span> at the bottom right of the screen and speak your answers. The interviewer ends with your score and topics to revise.</p>
-            <button onClick={() => switchToFree("Switched to free voice mode.")} className="text-xs font-medium text-indigo-600 underline">
-              Voice not starting or out of free minutes? Switch to free voice mode
-            </button>
+            <p>Click <span className="font-semibold">Start</span> at the bottom right of the screen and speak your answers. It ends with your score and what to improve.</p>
+            <button onClick={() => switchToFree("Switched to free voice mode.")} className="text-xs font-medium text-indigo-600 underline">Voice not starting or out of free minutes? Switch to free voice mode</button>
           </div>
         )}
-        <div ref={box} className={mode === "premium" ? "" : "hidden"} />
-        {started && mode === "free" && (
-          <FreeInterview subject={subject.trim()} weak={weak.slice(0, 5).join(", ")} lang={lang} onExit={backToPremium} />
+        <div ref={box} className={voice === "premium" ? "" : "hidden"} />
+        {started && voice === "free" && (
+          <FreeInterview key={`${mode}-${level}-${lang}-${context.length}`} subject={topicLabel} weak={mode === "viva" ? weak.slice(0, 5).join(", ") : ""} lang={lang}
+            mode={mode} level={level} context={context} role={role.trim()} onExit={() => { try { localStorage.removeItem(FREE_KEY); } catch { /* ignore */ } setVoice("premium"); reset(); }} />
         )}
       </Card>
     </div>

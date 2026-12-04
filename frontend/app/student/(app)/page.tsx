@@ -1,4 +1,5 @@
 "use client";
+// Student dashboard: assigned tests, scores per subject and weak topics.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";

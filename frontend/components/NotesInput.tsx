@@ -1,4 +1,6 @@
 "use client";
+// Paste notes, or upload a PDF / photo / .txt. The backend turns the file into notes text
+// (with its pictures) and this box shows how many figures and scanned pages were read.
 import { useState } from "react";
 import { extractText } from "@/lib/api";
 

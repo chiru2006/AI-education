@@ -1,3 +1,4 @@
+// The root layout of the whole website (fonts, page title).
 import type { Metadata } from "next";
 import "./globals.css";
 

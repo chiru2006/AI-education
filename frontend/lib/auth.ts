@@ -1,3 +1,5 @@
+// Login sessions in the browser. Students and teachers each have their own saved session
+// (classmind_session_student / classmind_session_teacher), so both can be signed in at once.
 import { Role, User } from "./types";
 export type { Role, User } from "./types";
 

@@ -1,4 +1,5 @@
 "use client";
+// Courses: upload a subject PDF to make a 5-part course; list of the student's courses.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";

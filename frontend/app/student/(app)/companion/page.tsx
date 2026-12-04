@@ -1,4 +1,5 @@
 "use client";
+// Study Companion: save notes, then ask questions answered only from those notes (with sources).
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";
 import RichNotes from "@/components/RichNotes";

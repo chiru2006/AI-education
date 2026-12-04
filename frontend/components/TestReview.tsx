@@ -1,4 +1,5 @@
 "use client";
+// After a test: every question with the student's answer, the right answer and the picture if any.
 import QuizImage from "@/components/QuizImage";
 import { useEffect, useState } from "react";
 import { deleteTest, publishTest, saveQuestions, teacherTest } from "@/lib/api";
@@ -53,7 +54,7 @@ export default function TestReview({ tid, onDone }: { tid: string; onDone: (msg:
           <p className="font-semibold">{test.title} · {test.class_name}</p>
           <p className="text-xs text-slate-500">
             {draft ? "Draft: students cannot see it yet. Check and edit the questions, then publish." : "Published: questions are locked."}{" "}
-            Source: {test.source === "ai" ? "Gemini AI" : test.source === "notes" ? "your notes" : "question bank"}
+            Source: {test.source === "ai" ? "AI" : "your notes"}
           </p>
         </div>
         <span className={`rounded px-2 py-0.5 text-xs font-semibold ${draft ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{draft ? "Draft" : "Published"}</span>

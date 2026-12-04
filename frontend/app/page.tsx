@@ -1,3 +1,4 @@
+// Landing page: choose the Student or the Teacher portal.
 import Link from "next/link";
 
 export default function Home() {

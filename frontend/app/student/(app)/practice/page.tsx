@@ -1,4 +1,5 @@
 "use client";
+// Practice: make a quiz from your own notes or an uploaded file.
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";

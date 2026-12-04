@@ -1,4 +1,5 @@
 "use client";
+// Teacher dashboard: create a test (draft -> review -> publish), see results and send weak-topic reminders.
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";
 import NotesInput from "@/components/NotesInput";

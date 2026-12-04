@@ -1,4 +1,5 @@
 "use client";
+// Class notes: notes shared by teachers (and weekly-quiz notes). Read them, or make a private practice quiz.
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";
@@ -48,7 +49,7 @@ export default function ClassNotesPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold">Class notes</h1>
-        <p className="text-sm text-slate-500">Notes your teachers uploaded for your class. Your teacher sends a new AI quiz from them every week, and you can make your own AI practice quiz any time.</p>
+        <p className="text-sm text-slate-500">Notes your teachers uploaded for your class. Read them here, make your own AI practice quiz any time, turn them into a course, or use them for a viva practice.</p>
         <p className="mt-2 inline-block rounded-lg bg-indigo-50 px-3 py-1.5 text-xs text-indigo-800">🔒 Practice quizzes and courses you make here are private. Your teacher only sees the quizzes they set.</p>
       </div>
 
@@ -70,13 +71,14 @@ export default function ClassNotesPage() {
             <div>
               <h2 className="text-lg font-semibold">{n.title}</h2>
               <p className="text-xs text-slate-500">
-                From {n.teacher} · {n.released}/{n.weeks} weekly quizzes released
-                {n.next_quiz && <> · next quiz {when(n.next_quiz)}</>}
+                {n.kind === "notes" ? <>Subject notes from {n.teacher} · {n.weeks} part{n.weeks > 1 ? "s" : ""}</> : <>
+                  From {n.teacher} · {n.released}/{n.weeks} weekly quizzes released
+                  {n.next_quiz && <> · next quiz {when(n.next_quiz)}</>}</>}
               </p>
             </div>
             <div className="flex flex-wrap gap-2 text-xs">
               <button disabled={!!busy} onClick={() => practice(n, null)} className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white disabled:opacity-60">
-                {busy === `${n.notes_id}:all` ? "Building…" : "AI quiz on all weeks"}
+                {busy === `${n.notes_id}:all` ? "Building…" : n.kind === "notes" ? "AI quiz on all parts" : "AI quiz on all weeks"}
               </button>
               <button onClick={() => makeCourse(n)} className="rounded-lg border border-slate-300 px-3 py-1.5">Make a 4-part course</button>
             </div>
@@ -88,8 +90,8 @@ export default function ClassNotesPage() {
               return (
                 <li key={p.week} className="rounded-xl border border-slate-200">
                   <button onClick={() => setOpen(isOpen ? null : key)} className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm">
-                    <span className="font-medium">Week {p.week}: {p.title}</span>
-                    <span className="text-xs text-slate-400">{p.week <= n.released ? "Quiz released" : "Upcoming"} {isOpen ? "▲" : "▼"}</span>
+                    <span className="font-medium">{n.kind === "notes" ? "Part" : "Week"} {p.week}: {p.title}</span>
+                    <span className="text-xs text-slate-400">{n.kind === "notes" ? "" : p.week <= n.released ? "Quiz released" : "Upcoming"} {isOpen ? "▲" : "▼"}</span>
                   </button>
                   {isOpen && (
                     <div className="border-t border-slate-100 px-4 py-3">
@@ -98,7 +100,7 @@ export default function ClassNotesPage() {
                       </div>
                       <RichNotes text={p.text} className="max-h-96 overflow-y-auto rounded-lg bg-slate-50 p-3 text-sm leading-relaxed text-slate-800" />
                       <button disabled={!!busy} onClick={() => practice(n, p.week)} className="mt-3 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
-                        {busy === key ? "Building your quiz…" : `AI practice quiz on Week ${p.week}`}
+                        {busy === key ? "Building your quiz…" : `AI practice quiz on ${n.kind === "notes" ? "Part" : "Week"} ${p.week}`}
                       </button>
                     </div>
                   )}

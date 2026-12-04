@@ -1,4 +1,5 @@
 "use client";
+// Bar chart of accuracy per topic (weakest topics stand out).
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 export default function TopicChart({ data }: { data: { topic: string; accuracy: number }[] }) {

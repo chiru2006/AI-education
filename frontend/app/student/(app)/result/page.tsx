@@ -1,4 +1,5 @@
 "use client";
+// Quiz result: score, accuracy per topic and the answer review.
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";

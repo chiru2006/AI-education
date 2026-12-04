@@ -1,4 +1,5 @@
 "use client";
+// Sign in / sign up / verify email / forgot password, shared by the student and teacher portals.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";

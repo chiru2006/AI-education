@@ -1363,6 +1363,17 @@ LEVELS = {
 }
 
 
+# How the examiner judges every answer (used by the spoken examiner and the written review)
+JUDGING_RULES = (
+    "Judge every answer carefully against the notes / resume and correct technical knowledge:\n"
+    "- CORRECT: say so in a few words and add one detail they missed, if any.\n"
+    "- PARTLY CORRECT: say exactly which part is right, then which part is wrong or missing, and give the correct point.\n"
+    "- WRONG: say clearly that it is not right (kindly), then give the correct answer in one sentence.\n"
+    "- 'I don't know' or no real answer: give the correct answer in one sentence and move on.\n"
+    "Never call a wrong or incomplete answer correct just to be nice.\n"
+)
+
+
 def questions_for_level(level: int) -> int:
     return 5 if level < 3 else 6
 
@@ -1392,8 +1403,9 @@ def interview_prompt(body, user_name: str, asked: int) -> str:
 
     return (
         f"{who}\n{LEVELS[body.level]}\n"
-        f"Speak ONLY in {lang} (keep technical terms in English). {total} questions in total, ONE at a time. After each answer react in one short "
-        "sentence (what was right; the correct point if something was wrong or missing). Keep every turn short and spoken: no lists, no markdown, no emojis.\n"
+        f"Speak ONLY in {lang} (keep technical terms in English). {total} questions in total, ONE at a time.\n"
+        + JUDGING_RULES +
+        "Keep every turn short and spoken: no lists, no markdown, no emojis.\n"
         f"Questions asked so far: {asked}.\n"
         + step
     )
@@ -1427,6 +1439,81 @@ def interview_turn(body: InterviewBody, user: dict = Depends(require("student"))
         "strengths": [str(x) for x in (out.get("strengths") or [])][:3] if finished else [],
         "revise_topics": [str(x) for x in (out.get("revise_topics") or [])][:3] if finished else [],
         "engine": "gemini" if quizgen.gemini_ready() else "local",
+    }
+
+
+@app.post("/interview/review")
+def interview_review(body: InterviewBody, user: dict = Depends(require("student"))):
+    """Written report of a finished (or stopped) viva / interview: every question with the student's answer,
+    a verdict (correct / partly correct / wrong), marks, what was right, what was missing, the model answer,
+    plus an overall score out of 10."""
+    if not quizgen.llm_enabled():
+        raise HTTPException(503, "The review needs the AI (Gemini, a second cloud AI or Ollama) on the server.")
+
+    # pair each examiner question with the student's reply that follows it
+    pairs = []
+    for i, turn in enumerate(body.history):
+        if turn.role != "interviewer":
+            continue
+        reply = body.history[i + 1].text if i + 1 < len(body.history) and body.history[i + 1].role == "student" else ""
+        if reply.strip():
+            pairs.append((turn.text, reply))
+    if not pairs:
+        raise HTTPException(400, "Answer at least one question to get a review.")
+
+    session = "viva" if body.mode == "viva" else "job interview"
+    source = (f"Notes the viva was based on:\n{body.context}" if body.mode == "viva" and body.context
+              else f"Resume brief:\n{body.context}" if body.context else "")
+    transcript = "\n\n".join(f"Q{n}. Examiner said: {q}\nStudent answered: {a}" for n, (q, a) in enumerate(pairs, 1))
+    prompt = (
+        f"You are a strict but fair examiner writing the written review of a {session}"
+        f"{' on ' + body.subject if body.subject else ''}{' for the role ' + body.role if body.role else ''} at level {body.level} of 3.\n"
+        f"{source}\n\n"
+        "Each examiner turn may start with a reaction to the previous answer; the QUESTION is the last question in it.\n"
+        + JUDGING_RULES +
+        "Marks per question out of 10: correct and complete 9-10, correct but shallow 7-8, partly correct 4-6, mostly wrong 1-3, no answer or wrong 0. "
+        "The model answer must be correct and short (2-3 sentences); for a viva, base it on the notes.\n"
+        f"Write in {quizgen.LANGS.get(body.lang, 'English')} (technical terms in English).\n\n"
+        f"{transcript}\n\n"
+        'Return JSON only: {"questions": [{"question": str, "your_answer": str (short summary of what the student said), '
+        '"verdict": "correct" | "partly correct" | "wrong", "marks": 0-10, "what_was_right": str, "what_was_missing": str, '
+        '"model_answer": str}], "overall_score": 0-10, "strengths": [2 strings], "improve": [2-3 strings], "summary": str}'
+    )
+    raw = quizgen.llm(prompt, json_mode=True)
+    try:
+        out = json.loads(raw) if raw else None
+        items = out["questions"]
+    except Exception:
+        raise HTTPException(503, "The AI is busy right now. Wait a few seconds and press Get review again.")
+
+    questions = []
+    for item, (question, answer) in zip(items, pairs):
+        verdict = str(item.get("verdict", "")).lower()
+        verdict = "partly correct" if "part" in verdict else "correct" if verdict.startswith("correct") else "wrong"
+        try:
+            marks = max(0, min(10, round(float(item.get("marks", 0)))))
+        except (TypeError, ValueError):
+            marks = 0
+        questions.append({
+            "question": str(item.get("question") or question)[:400],
+            "your_answer": str(item.get("your_answer") or answer)[:400],
+            "verdict": verdict, "marks": marks,
+            "what_was_right": str(item.get("what_was_right") or "")[:400],
+            "what_was_missing": str(item.get("what_was_missing") or "")[:400],
+            "model_answer": str(item.get("model_answer") or "")[:600],
+        })
+    # the overall score is the average of the marks, so it always matches the per-question table
+    overall = round(sum(q["marks"] for q in questions) / len(questions), 1) if questions else 0
+    return {
+        "mode": body.mode, "level": body.level, "answered": len(questions),
+        "total": questions_for_level(body.level), "overall_score": overall,
+        "correct": sum(q["verdict"] == "correct" for q in questions),
+        "partly": sum(q["verdict"] == "partly correct" for q in questions),
+        "wrong": sum(q["verdict"] == "wrong" for q in questions),
+        "questions": questions,
+        "strengths": [str(x) for x in (out.get("strengths") or [])][:3],
+        "improve": [str(x) for x in (out.get("improve") or [])][:3],
+        "summary": str(out.get("summary") or "")[:600],
     }
 
 

@@ -1,34 +1,61 @@
-"""ClassMind backend (FastAPI).
+"""
+main.py - the ClassMind API server (FastAPI).
 
-- Real accounts: sign up / sign in with hashed passwords, separate student and teacher roles.
-- Every user-specific request needs the login token (Authorization: Bearer <token>).
-- Data is saved to a JSON file (DATA_FILE) so it survives restarts. Supabase can replace it later.
-- Quizzes are generated from the student's or teacher's own notes (see quizgen.py).
+Run it with:  python -m uvicorn main:app --host 0.0.0.0 --port 8000
+
+Sections in this file:
+   1. Settings and app setup
+   2. Accounts: sign up, email verification, login, password reset
+   3. Reading notes: PDFs, photos, scans and their pictures
+   4. Quizzes and results (students)
+   5. Tests (teachers assign them to a class)
+   6. Saved notes and the Study Companion
+   7. Courses: a subject PDF -> 4 parts + a final assessment + a report
+   8. Weekly AI quizzes (teacher schedules)
+   9. Class notes for students
+  10. Viva and interview (free voice examiner)
+  11. Subject notes shared by teachers
+  12. Health check
+
+How it works in short:
+  - All data lives in one dictionary, DB, and is saved by storage.py (Supabase or a JSON file).
+  - Logged-in requests send "Authorization: Bearer <token>"; require("student") / require("teacher")
+    checks the token and the role before an endpoint runs.
+  - Everything to do with AI, text and pictures is in quizgen.py.
+  - Privacy: teachers only ever see results of tests they assigned. Practice, courses and
+    viva sessions belong to the student alone.
 """
 import asyncio
 import hashlib
 import io
 import json
-import re
 import os
+import re
 import secrets
-import threading
 import time
 import uuid
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Literal, Optional
 
 import httpx
 from dotenv import load_dotenv
-from fastapi.responses import FileResponse
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from PIL import Image
 from pydantic import BaseModel, Field
 
 import quizgen
+import storage
 
 load_dotenv()
+
+
+# =====================================================================
+# 1. Settings and app setup
+# =====================================================================
 
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
 N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "")
@@ -47,77 +74,84 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ---------------- Storage (JSON file) ----------------
-_lock = threading.Lock()
-
-
-def _empty():
-    return {"users": {}, "tokens": {}, "quizzes": {}, "tests": {}, "attempts": [], "resets": {}, "notes": {}, "courses": {}, "verifies": {}, "schedules": {}}
-
-
-def _load():
-    try:
-        with open(DATA_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        for k, v in _empty().items():
-            d.setdefault(k, v)
-        return d
-    except (FileNotFoundError, json.JSONDecodeError):
-        return _empty()
-
-
-DB = _load()
+# Supabase PostgreSQL when DATABASE_URL is set, otherwise a local JSON file
+STORE = storage.Store(DATA_FILE)
+DB = STORE.load()
 
 
 def save():
-    with _lock:
-        tmp = DATA_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(DB, f)
-        os.replace(tmp, DATA_FILE)
+    """Write the changes in DB to storage. Called after every change."""
+    STORE.save(DB)
 
 
-def now():
+def now() -> str:
+    """Current time in UTC as text (ISO format), so times compare and sort correctly as strings."""
     return datetime.now(timezone.utc).isoformat()
 
 
-def norm(s: Optional[str]) -> str:
-    return " ".join((s or "").split()).lower()
+def in_minutes(minutes: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
 
 
-# ---------------- Auth ----------------
+def norm(text: Optional[str]) -> str:
+    """Normalise a class name for comparing: ' CSE  5a ' == 'cse 5A'."""
+    return " ".join((text or "").split()).lower()
+
+
+def tidy(text: Optional[str]) -> str:
+    """Collapse repeated spaces: '  CSE   5A ' -> 'CSE 5A'."""
+    return " ".join((text or "").split())
+
+
+def new_id(length: int) -> str:
+    return uuid.uuid4().hex[:length]
+
+
+def students_in_class(class_name: str) -> List[dict]:
+    return [u for u in DB["users"].values() if u["role"] == "student" and norm(u.get("class_name")) == norm(class_name)]
+
+
+# =====================================================================
+# 2. Accounts
+# =====================================================================
 Role = Literal["student", "teacher"]
+CODE_MINUTES = 15      # verification and reset codes are valid this long
+CODE_TRIES = 5         # wrong tries allowed per code
 
 
 def hash_pw(password: str, salt: str) -> str:
+    """PBKDF2-HMAC-SHA256 with 200,000 rounds: slow on purpose, so stolen hashes are hard to crack."""
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000).hex()
 
 
 def public_user(u: dict) -> dict:
+    """What the browser may see about a user (never the password hash)."""
     return {"email": u["email"], "name": u["name"], "role": u["role"], "class_name": u.get("class_name")}
 
 
 def current_user(authorization: Optional[str] = Header(None)) -> dict:
+    """Find the signed-in user from the 'Authorization: Bearer <token>' header, or answer 401."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "Please sign in.")
-    tok = authorization.split(" ", 1)[1].strip()
-    entry = DB["tokens"].get(tok)
-    if not isinstance(entry, dict) or entry.get("exp", "") < now():
-        DB["tokens"].pop(tok, None)
+    token = authorization.split(" ", 1)[1].strip()
+    session = DB["tokens"].get(token)
+    if not isinstance(session, dict) or session.get("exp", "") < now():
+        DB["tokens"].pop(token, None)
         raise HTTPException(401, "Your session has expired. Please sign in again.")
-    user = DB["users"].get(entry["email"])
+    user = DB["users"].get(session["email"])
     if not user:
         raise HTTPException(401, "Your session has expired. Please sign in again.")
     return user
 
 
 def require(role: str):
-    def dep(user: dict = Depends(current_user)):
+    """Use as Depends(require("teacher")): the endpoint only runs for a signed-in user with that role."""
+    def check_role(user: dict = Depends(current_user)):
         if user["role"] != role:
             raise HTTPException(403, f"This page is only for {role}s.")
         return user
 
-    return dep
+    return check_role
 
 
 class SignupBody(BaseModel):
@@ -135,35 +169,39 @@ class LoginBody(BaseModel):
 
 
 def _issue_token(email: str) -> str:
+    """Start a session: a random 32-byte token valid for SESSION_DAYS. Old expired sessions are cleaned up."""
     token = secrets.token_urlsafe(32)
-    DB["tokens"][token] = {"email": email, "exp": (datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)).isoformat()}
-    # drop expired sessions
-    for t in [t for t, v in DB["tokens"].items() if not isinstance(v, dict) or v.get("exp", "") < now()]:
+    expires = (datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)).isoformat()
+    DB["tokens"][token] = {"email": email, "exp": expires}
+
+    expired = [t for t, s in DB["tokens"].items() if not isinstance(s, dict) or s.get("exp", "") < now()]
+    for t in expired:
         DB["tokens"].pop(t, None)
     return token
 
 
 def _new_code(store: str, email: str) -> str:
-    """Create a 6-digit code (stored hashed, valid 15 minutes, 5 tries)."""
+    """Create a 6-digit code for email verification ("verifies") or password reset ("resets").
+    Only its hash is stored; it is valid CODE_MINUTES and allows CODE_TRIES wrong tries."""
     code = f"{secrets.randbelow(10**6):06d}"
     salt = secrets.token_hex(8)
-    DB[store][email] = {"salt": salt, "hash": hash_pw(code, salt), "sent": now(),
-                        "exp": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(), "tries": 0}
+    DB[store][email] = {"salt": salt, "hash": hash_pw(code, salt), "sent": now(), "exp": in_minutes(CODE_MINUTES), "tries": 0}
     return code
 
 
 def _check_code(store: str, email: str, code: str):
-    r = DB[store].get(email)
-    if not r or r["exp"] < now():
+    """Answer an error unless the code is right. A used code is deleted."""
+    record = DB[store].get(email)
+    if not record or record["exp"] < now():
         raise HTTPException(400, "The code has expired. Request a new one.")
-    if r["tries"] >= 5:
+    if record["tries"] >= CODE_TRIES:
         DB[store].pop(email, None)
         save()
         raise HTTPException(429, "Too many wrong codes. Request a new one.")
-    if not secrets.compare_digest(r["hash"], hash_pw(code.strip(), r["salt"])):
-        r["tries"] += 1
+    if not secrets.compare_digest(record["hash"], hash_pw(code.strip(), record["salt"])):
+        record["tries"] += 1
         save()
-        raise HTTPException(400, f"Wrong code. {5 - r['tries']} tries left.")
+        raise HTTPException(400, f"Wrong code. {CODE_TRIES - record['tries']} tries left.")
     DB[store].pop(email, None)
 
 
@@ -188,7 +226,7 @@ async def signup(body: SignupBody):
         "email": email,
         "name": body.name.strip(),
         "role": body.role,
-        "class_name": " ".join((body.class_name or "").split()) or None,
+        "class_name": tidy(body.class_name) or None,
         "salt": salt,
         "pw": hash_pw(body.password, salt),
         "created": now(),
@@ -279,9 +317,7 @@ async def forgot(body: ForgotBody):
     email = body.email.strip().lower()
     u = DB["users"].get(email)
     if u and u["role"] == body.role:
-        code = f"{secrets.randbelow(10**6):06d}"
-        salt = secrets.token_hex(8)
-        DB["resets"][email] = {"salt": salt, "hash": hash_pw(code, salt), "exp": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(), "tries": 0}
+        code = _new_code("resets", email)
         save()
         await notify_n8n({"event": "password_reset", "email": email, "name": u["name"], "code": code}, N8N_RESET_URL)
     # same answer whether or not the account exists (privacy)
@@ -295,9 +331,12 @@ def reset(body: ResetBody):
     u = DB["users"][email]
     u["salt"] = secrets.token_hex(16)
     u["pw"] = hash_pw(body.new_password, u["salt"])
-    u["verified"] = True  # the code reached their inbox, so the email is theirs
-    for t in [t for t, v in DB["tokens"].items() if isinstance(v, dict) and v.get("email") == email]:
-        DB["tokens"].pop(t, None)  # sign out everywhere
+    u["verified"] = True   # the code reached their inbox, so the email is theirs
+
+    # sign out everywhere else
+    old_sessions = [t for t, s in DB["tokens"].items() if isinstance(s, dict) and s.get("email") == email]
+    for t in old_sessions:
+        DB["tokens"].pop(t, None)
     token = _issue_token(email)
     save()
     return {"token": token, "user": public_user(u)}
@@ -305,6 +344,7 @@ def reset(body: ResetBody):
 
 @app.post("/auth/logout")
 def logout(authorization: Optional[str] = Header(None)):
+    """End this session (the token stops working)."""
     if authorization and " " in authorization:
         DB["tokens"].pop(authorization.split(" ", 1)[1].strip(), None)
         save()
@@ -316,7 +356,11 @@ def me(user: dict = Depends(current_user)):
     return public_user(user)
 
 
-# ---------------- Notes ----------------
+# =====================================================================
+# 3. Reading notes: PDFs, photos, scans and their pictures
+#    Pictures are saved as JPEG files in images/ and appear in the notes
+#    as "[[img:<id>]] Figure: <description by the AI>".
+# =====================================================================
 IMAGES_DIR = os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "images")
 os.makedirs(IMAGES_DIR, exist_ok=True)
 MAX_FIGURES = int(os.getenv("MAX_FIGURES", "40"))
@@ -355,116 +399,145 @@ def get_image(iid: str):
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
-def _place_figures(page_text: str, figs: list) -> str:
-    """Put each figure right after the paragraph its AI description matches best (else at the end of the page)."""
-    if not figs:
+def _place_figures(page_text: str, figures: list) -> str:
+    """Put each figure right after the line its description matches best (at least 2 shared words),
+    finishing that sentence first. Figures that match nothing go at the end of the page."""
+    if not figures:
         return page_text
     lines = page_text.split("\n")
-    after = defaultdict(list)
-    for mark, desc in figs:
-        best, best_score = len(lines) - 1, 0
-        want = set(quizgen._tokens(desc or ""))
+    figures_after_line = defaultdict(list)
+    for marker, description in figures:
+        wanted = set(quizgen.tokens(description or ""))
+        best_line, best_score = len(lines) - 1, 0
         for i, line in enumerate(lines):
-            score = len(want & set(quizgen._tokens(line)))
+            score = len(wanted & set(quizgen.tokens(line)))
             if score > best_score:
-                best, best_score = i, score
+                best_line, best_score = i, score
         if best_score >= 2:
-            while best < len(lines) - 1 and not lines[best].rstrip().endswith((".", ":", "?", "!")):
-                best += 1  # finish the sentence before showing the figure
+            while best_line < len(lines) - 1 and not lines[best_line].rstrip().endswith((".", ":", "?", "!")):
+                best_line += 1
         else:
-            best = len(lines) - 1
-        after[best].append(mark)
-    out = []
+            best_line = len(lines) - 1
+        figures_after_line[best_line].append(marker)
+
+    result = []
     for i, line in enumerate(lines):
-        out.append(line)
-        out.extend(after.get(i, []))
-    return "\n".join(out)
+        result.append(line)
+        result.extend(figures_after_line.get(i, []))
+    return "\n".join(result)
+
+
+SCAN_TIME_LIMIT = 120   # never spend more than 2 minutes reading scanned pages
+
+
+async def _read_pdf(data: bytes):
+    """PDF -> (notes text, number of figures, number of scanned pages read)."""
+    from pypdf import PdfReader
+    try:
+        pages = PdfReader(io.BytesIO(data)).pages[:200]
+    except Exception:
+        raise HTTPException(400, "Could not read this PDF.")
+
+    # 1. text and pictures of every page
+    page_texts, page_images, seen_ids = [], [], set()
+    for page in pages:
+        try:
+            page_texts.append(page.extract_text() or "")
+        except Exception:
+            page_texts.append("")
+        images = []
+        try:
+            for picture in page.images:
+                if len(seen_ids) >= MAX_FIGURES * 2:
+                    break
+                saved = _save_image(picture.image)
+                if saved and saved[0] not in seen_ids:   # the same logo on every page is kept once
+                    seen_ids.add(saved[0])
+                    images.append(saved)
+        except Exception:
+            pass
+        page_images.append(images)
+
+    # 2. pages with (almost) no text but a picture are scans: let the AI read them
+    scanned = 0
+    scan_pages = [i for i, text in enumerate(page_texts) if len(text.strip()) < 40 and page_images[i]]
+    if scan_pages:
+        if not quizgen.llm_enabled():
+            if not any(len(text.strip()) >= 40 for text in page_texts):
+                raise HTTPException(400, "This PDF is scanned (pictures of pages). Reading scans needs the AI (LLM_API_KEY). Paste the notes as text instead.")
+        else:
+            deadline = time.time() + SCAN_TIME_LIMIT
+            for i in scan_pages:
+                if not quizgen.vision_available() or time.time() > deadline:
+                    print("[scan] AI busy or time limit reached - remaining scanned pages kept as pictures", flush=True)
+                    break
+                page_photos = [("image/jpeg", jpeg) for _, jpeg in page_images[i][:2]]
+                text = await asyncio.to_thread(quizgen.read_pages, page_photos)
+                if text:
+                    page_texts[i] = text
+                    page_images[i] = page_images[i][2:]   # the page itself is now text; keep any extra figures
+                    scanned += 1
+
+    # 3. describe the figures with the AI, then place each one in its page's text
+    all_figures = [(page, image_id, jpeg) for page, images in enumerate(page_images) for image_id, jpeg in images][:MAX_FIGURES]
+    descriptions = [""] * len(all_figures)
+    if all_figures and quizgen.llm_enabled():
+        descriptions = await asyncio.to_thread(quizgen.describe_figures, [("image/jpeg", jpeg) for _, _, jpeg in all_figures])
+
+    figures_per_page = defaultdict(list)
+    for (page, image_id, _), description in zip(all_figures, descriptions):
+        marker = f"[[img:{image_id}]]" + (f" Figure: {description}" if description else "")
+        figures_per_page[page].append((marker, description))
+    text = "\n".join(_place_figures(page_texts[i], figures_per_page[i]) for i in range(len(page_texts)))
+
+    if len(quizgen.strip_images(text).strip()) < 50:
+        raise HTTPException(400, "This PDF has no readable text. Upload clearer pages or paste the notes as text.")
+    return text, len(all_figures), scanned
+
+
+async def _read_photo(data: bytes) -> str:
+    """Photo of notes -> the photo itself plus its text (read by the AI)."""
+    if not quizgen.llm_enabled():
+        raise HTTPException(400, "Reading photos of notes needs the AI (LLM_API_KEY or OLLAMA_MODEL). Paste the notes as text instead.")
+    try:
+        saved = _save_image(Image.open(io.BytesIO(data)))
+    except Exception:
+        raise HTTPException(400, "Could not open this image.")
+    if not saved:
+        raise HTTPException(400, "This image is too small to read.")
+    image_id, jpeg = saved
+    text = await asyncio.to_thread(quizgen.read_pages, [("image/jpeg", jpeg)])
+    if not text or len(text.strip()) < 30:
+        raise HTTPException(422, "Could not read text from this photo. Try a clearer, well-lit photo.")
+    return f"[[img:{image_id}]]\n{text}"
 
 
 @app.post("/extract-text")
 async def extract_text(file: UploadFile = File(...), user: dict = Depends(current_user)):
-    """PDF / photo / text -> notes text. Pictures are kept as [[img:id]] markers (shown in the notes),
-    the AI describes each diagram so quizzes can use it, and scanned pages / photos are read with the AI (OCR)."""
+    """Uploaded PDF / photo / text file -> notes text (with picture markers)."""
     data = await file.read()
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(413, "File is larger than 25 MB.")
     name = (file.filename or "").lower()
-    from PIL import Image
 
     figures, scanned = 0, 0
     if name.endswith(".pdf"):
-        try:
-            from pypdf import PdfReader
-            reader = PdfReader(io.BytesIO(data))
-            pages = reader.pages[:200]
-        except Exception:
-            raise HTTPException(400, "Could not read this PDF.")
-        page_texts, page_imgs, seen = [], [], set()
-        for page in pages:
-            try:
-                t = page.extract_text() or ""
-            except Exception:
-                t = ""
-            imgs = []
-            try:
-                for im in page.images:
-                    if len(seen) >= MAX_FIGURES * 2:
-                        break
-                    saved = _save_image(im.image)
-                    if saved and saved[0] not in seen:
-                        seen.add(saved[0])
-                        imgs.append(saved)
-            except Exception:
-                pass
-            page_texts.append(t)
-            page_imgs.append(imgs)
-        # pages with (almost) no text but a picture are scans: read them with the AI
-        scan_pages = [i for i, t in enumerate(page_texts) if len(t.strip()) < 40 and page_imgs[i]]
-        if scan_pages:
-            if not quizgen.llm_enabled():
-                if not any(len(t.strip()) >= 40 for t in page_texts):
-                    raise HTTPException(400, "This PDF is scanned (pictures of pages). Reading scans needs the AI (LLM_API_KEY). Paste the notes as text instead.")
-            else:
-                for i in scan_pages:
-                    txt = await asyncio.to_thread(quizgen.read_pages, [("image/jpeg", b) for _, b in page_imgs[i][:2]])
-                    if txt:
-                        page_texts[i] = txt
-                        page_imgs[i] = page_imgs[i][2:]  # the page itself is now text; keep extra figures
-                        scanned += 1
-        # figures: describe with the AI (in parallel batches), then place them at the end of their page
-        flat = [(pi, iid, b) for pi, imgs in enumerate(page_imgs) for iid, b in imgs][:MAX_FIGURES]
-        descs = [""] * len(flat)
-        if flat and quizgen.llm_enabled():
-            descs = await asyncio.to_thread(quizgen.describe_figures, [("image/jpeg", b) for _, _, b in flat])
-        per_page = defaultdict(list)
-        for (pi, iid, _), d in zip(flat, descs):
-            per_page[pi].append((f"[[img:{iid}]]" + (f" Figure: {d}" if d else ""), d))
-        figures = len(flat)
-        text = "\n".join(_place_figures(page_texts[i], per_page[i]) for i in range(len(page_texts)))
-        if len(quizgen.strip_images(text).strip()) < 50:
-            raise HTTPException(400, "This PDF has no readable text. Upload clearer pages or paste the notes as text.")
+        text, figures, scanned = await _read_pdf(data)
     elif name.endswith((".png", ".jpg", ".jpeg", ".webp")):
-        if not quizgen.llm_enabled():
-            raise HTTPException(400, "Reading photos of notes needs the AI (LLM_API_KEY or OLLAMA_MODEL). Paste the notes as text instead.")
-        try:
-            saved = _save_image(Image.open(io.BytesIO(data)))
-        except Exception:
-            raise HTTPException(400, "Could not open this image.")
-        if not saved:
-            raise HTTPException(400, "This image is too small to read.")
-        txt = await asyncio.to_thread(quizgen.read_pages, [("image/jpeg", saved[1])])
-        if not txt or len(txt.strip()) < 30:
-            raise HTTPException(422, "Could not read text from this photo. Try a clearer, well-lit photo.")
-        text, scanned, figures = f"[[img:{saved[0]}]]\n{txt}", 1, 1
+        text = await _read_photo(data)
+        figures, scanned = 1, 1
     elif name.endswith((".txt", ".md")):
         text = data.decode("utf-8", errors="ignore")
     else:
         raise HTTPException(400, "Upload a PDF, a photo (JPG/PNG) or a .txt file.")
+
     return {"filename": file.filename, "characters": len(quizgen.strip_images(text)), "figures": figures,
             "scanned_pages": scanned, "text": text[:200000]}
 
 
-# ---------------- Quizzes ----------------
+# =====================================================================
+# 4. Quizzes and results (students)
+# =====================================================================
 Lang = Literal["en", "kn", "hi"]
 
 
@@ -490,7 +563,7 @@ def _make_quiz(subject: str, text: Optional[str], n: int, owner: str, lang: str 
         questions, source = quizgen.generate(subject, text, n, lang)
     except quizgen.NotEnoughMaterial as e:
         raise HTTPException(422, str(e))
-    qid = uuid.uuid4().hex[:10]
+    qid = new_id(10)
     DB["quizzes"][qid] = {"subject": subject.strip(), "questions": questions, "source": source, "owner": owner, "created": now()}
     return qid
 
@@ -515,13 +588,29 @@ class SubmitBody(BaseModel):
     seconds: Optional[int] = None
 
 
+WEAK_BELOW = 0.6   # a topic under 60% correct is "weak"
+
+
 def topic_list(stats: dict) -> list:
-    out = [
-        {"topic": t, "accuracy": round(100 * v["correct"] / v["total"]), "status": "weak" if v["correct"] / v["total"] < 0.6 else "strong"}
-        for t, v in stats.items()
-        if v["total"]
-    ]
-    return sorted(out, key=lambda x: x["accuracy"])
+    """{topic: {correct, total}} -> [{topic, accuracy %, status}], weakest first."""
+    topics = []
+    for topic, counts in stats.items():
+        if not counts["total"]:
+            continue
+        ratio = counts["correct"] / counts["total"]
+        topics.append({"topic": topic, "accuracy": round(100 * ratio), "status": "weak" if ratio < WEAK_BELOW else "strong"})
+    return sorted(topics, key=lambda t: t["accuracy"])
+
+
+def add_topic_counts(total: dict, topics: dict):
+    """Add one attempt's {topic: {correct, total}} into a running total."""
+    for topic, counts in topics.items():
+        total[topic]["correct"] += counts["correct"]
+        total[topic]["total"] += counts["total"]
+
+
+def empty_topic_counts():
+    return defaultdict(lambda: {"correct": 0, "total": 0})
 
 
 @app.post("/submit-attempt")
@@ -529,17 +618,22 @@ def submit_attempt(body: SubmitBody, user: dict = Depends(require("student"))):
     quiz = DB["quizzes"].get(body.quiz_id)
     if not quiz:
         raise HTTPException(404, "Quiz not found.")
-    correct, stats, review = 0, defaultdict(lambda: {"correct": 0, "total": 0}), []
+    # mark every answer and count right answers per topic
+    correct = 0
+    stats = empty_topic_counts()
+    review = []
     for q in quiz["questions"]:
         chosen = body.answers.get(q["id"])
-        ok = chosen == q["answer_index"]
+        is_right = chosen == q["answer_index"]
         stats[q["topic"]]["total"] += 1
-        if ok:
+        if is_right:
             correct += 1
             stats[q["topic"]]["correct"] += 1
-        picked = q["options"][chosen] if chosen is not None and 0 <= chosen < len(q["options"]) else None
-        review.append({"text": q["text"], "chosen": picked, "correct": q["options"][q["answer_index"]], "ok": ok, "topic": q["topic"], "image": q.get("image")})
+        chosen_text = q["options"][chosen] if chosen is not None and 0 <= chosen < len(q["options"]) else None
+        review.append({"text": q["text"], "chosen": chosen_text, "correct": q["options"][q["answer_index"]],
+                       "ok": is_right, "topic": q["topic"], "image": q.get("image")})
     total = len(quiz["questions"])
+    # is this quiz an assigned test? Tests must be open, and can be submitted only once
     test_id = next((tid for tid, t in DB["tests"].items() if t["quiz_id"] == body.quiz_id), None)
     if test_id and DB["tests"][test_id].get("status", "published") != "published":
         raise HTTPException(403, "This test is not open yet.")
@@ -577,13 +671,12 @@ def my_attempts(user: dict = Depends(require("student"))):
 
 @app.get("/me/gap-report")
 def my_gap_report(user: dict = Depends(require("student"))):
-    agg = defaultdict(lambda: {"correct": 0, "total": 0})
+    """Accuracy per topic over all of this student's quizzes and tests."""
+    totals = empty_topic_counts()
     for a in DB["attempts"]:
         if a["student"] == user["email"]:
-            for t, v in a["topics"].items():
-                agg[t]["correct"] += v["correct"]
-                agg[t]["total"] += v["total"]
-    return {"topics": topic_list(agg)}
+            add_topic_counts(totals, a["topics"])
+    return {"topics": topic_list(totals)}
 
 
 @app.get("/me/tests")
@@ -601,7 +694,11 @@ def my_tests(user: dict = Depends(require("student"))):
     return {"tests": list(reversed(out))}
 
 
-# ---------------- Teachers ----------------
+# =====================================================================
+# 5. Tests: teachers assign quizzes to a class
+#    A test starts as a draft so the teacher can review and edit the questions,
+#    then it is published to the class (and students are emailed through n8n).
+# =====================================================================
 class AssignBody(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     class_name: str = Field(min_length=1, max_length=60)
@@ -613,6 +710,7 @@ class AssignBody(BaseModel):
 
 
 async def notify_n8n(payload: dict, url: str = "") -> bool:
+    """Send an event to an n8n workflow (it sends the emails). Returns False if n8n isn't set up or fails."""
     url = url or N8N_WEBHOOK_URL
     if not url:
         return False
@@ -634,8 +732,8 @@ async def assign_test(body: AssignBody, user: dict = Depends(require("teacher"))
         if due < date.today():
             raise HTTPException(400, "Due date cannot be in the past.")
     qid = _make_quiz(body.title, body.material_text, body.num_questions, user["email"], body.lang)
-    class_name = " ".join(body.class_name.split())
-    tid = uuid.uuid4().hex[:8]
+    class_name = tidy(body.class_name)
+    tid = new_id(8)
     DB["tests"][tid] = {"title": body.title.strip(), "quiz_id": qid, "class_name": class_name,
                         "due_date": body.due_date or None, "teacher": user["email"], "created": now(), "status": "draft"}
     save()
@@ -645,11 +743,12 @@ async def assign_test(body: AssignBody, user: dict = Depends(require("teacher"))
 
 
 async def _publish(tid: str, user: dict):
+    """Open a test to its class and email the students."""
     t = DB["tests"][tid]
     t["status"] = "published"
     t["published"] = now()
     save()
-    emails = [u["email"] for u in DB["users"].values() if u["role"] == "student" and norm(u.get("class_name")) == norm(t["class_name"])]
+    emails = [u["email"] for u in students_in_class(t["class_name"])]
     emailed = False
     if emails:
         emailed = await notify_n8n({"event": "test_assigned", "test_id": tid, "title": t["title"], "class_name": t["class_name"],
@@ -725,18 +824,19 @@ def delete_test(tid: str, user: dict = Depends(require("teacher"))):
 
 @app.get("/teacher/summary")
 def teacher_summary(user: dict = Depends(require("teacher"))):
+    """The teacher's dashboard: their tests, submissions, class average and weak topics (their tests only)."""
     tests = {tid: t for tid, t in DB["tests"].items() if t["teacher"] == user["email"]}
-    rows, agg, per_test = [], defaultdict(lambda: {"correct": 0, "total": 0}), defaultdict(int)
+    rows = []
+    totals = empty_topic_counts()
+    submissions_per_test = defaultdict(int)
     for a in DB["attempts"]:
         t = tests.get(a.get("test_id") or "")
         if not t:
-            continue  # private practice is never shown to teachers
+            continue   # private practice is never shown to teachers
         name = DB["users"].get(a["student"], {}).get("name", a["student"])
         rows.append({"student": name, "test": t["title"], "score": a["score"], "total": a["total"], "at": a["at"]})
-        per_test[a["test_id"]] += 1
-        for topic, v in a["topics"].items():
-            agg[topic]["correct"] += v["correct"]
-            agg[topic]["total"] += v["total"]
+        submissions_per_test[a["test_id"]] += 1
+        add_topic_counts(totals, a["topics"])
     avg = round(100 * sum(r["score"] / r["total"] for r in rows) / len(rows)) if rows else 0
     class_sizes = defaultdict(int)
     for u in DB["users"].values():
@@ -745,12 +845,12 @@ def teacher_summary(user: dict = Depends(require("teacher"))):
     return {
         "tests": [
             {"test_id": tid, "title": t["title"], "class_name": t["class_name"], "due_date": t.get("due_date"),
-             "status": t.get("status", "published"), "submitted": per_test[tid], "class_size": class_sizes[norm(t["class_name"])]}
+             "status": t.get("status", "published"), "submitted": submissions_per_test[tid], "class_size": class_sizes[norm(t["class_name"])]}
             for tid, t in reversed(list(tests.items()))
         ],
         "submissions": len(rows),
         "average": avg,
-        "topics": topic_list(agg),
+        "topics": topic_list(totals),
         "results": list(reversed(rows)),
     }
 
@@ -763,18 +863,16 @@ class ReminderBody(BaseModel):
 async def send_reminders(body: ReminderBody, user: dict = Depends(require("teacher"))):
     """Email every student of a class their own weak topics (from tests this teacher assigned)."""
     my_tests = {tid for tid, t in DB["tests"].items() if t["teacher"] == user["email"]}
-    students = [u for u in DB["users"].values() if u["role"] == "student" and norm(u.get("class_name")) == norm(body.class_name)]
+    students = students_in_class(body.class_name)
     if not students:
         raise HTTPException(404, f"No students have signed up in class '{body.class_name}'.")
     out = []
     for s in students:
-        agg = defaultdict(lambda: {"correct": 0, "total": 0})
+        totals = empty_topic_counts()
         for a in DB["attempts"]:
             if a["student"] == s["email"] and a.get("test_id") in my_tests:
-                for t, v in a["topics"].items():
-                    agg[t]["correct"] += v["correct"]
-                    agg[t]["total"] += v["total"]
-        weak = [t for t in topic_list(agg) if t["status"] == "weak"]
+                add_topic_counts(totals, a["topics"])
+        weak = [t for t in topic_list(totals) if t["status"] == "weak"]
         if weak:
             out.append({"email": s["email"], "name": s["name"],
                         "weak_topics": ", ".join(f"{t['topic']} ({t['accuracy']}%)" for t in weak)})
@@ -785,6 +883,10 @@ async def send_reminders(body: ReminderBody, user: dict = Depends(require("teach
     return {"students": len(students), "reminded": len(out), "emailed": emailed, "automation_configured": bool(N8N_REMINDER_URL)}
 
 
+# =====================================================================
+# 6. Saved notes and the Study Companion
+# =====================================================================
+
 class NoteBody(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     text: str = Field(min_length=20, max_length=200000)
@@ -793,12 +895,14 @@ class NoteBody(BaseModel):
 @app.get("/me/notes")
 def my_notes(user: dict = Depends(current_user)):
     mine = DB["notes"].get(user["email"], {})
-    return {"notes": [{"note_id": k, "title": v["title"], "characters": len(v["text"]), "created": v["created"]} for k, v in reversed(list(mine.items()))]}
+    notes = [{"note_id": note_id, "title": n["title"], "characters": len(n["text"]), "created": n["created"]}
+             for note_id, n in reversed(list(mine.items()))]
+    return {"notes": notes}
 
 
 @app.post("/me/notes")
 def add_note(body: NoteBody, user: dict = Depends(current_user)):
-    nid = uuid.uuid4().hex[:8]
+    nid = new_id(8)
     DB["notes"].setdefault(user["email"], {})[nid] = {"title": body.title.strip(), "text": body.text, "created": now()}
     save()
     return {"note_id": nid}
@@ -819,6 +923,7 @@ class AskBody(BaseModel):
 
 @app.post("/companion/ask")
 def companion_ask(body: AskBody, user: dict = Depends(current_user)):
+    """Answer a question from the student's own saved notes (BM25 search + grounded AI answer)."""
     docs = list(DB["notes"].get(user["email"], {}).values())
     if not docs:
         raise HTTPException(400, "Save some notes first, then ask questions about them.")
@@ -831,17 +936,21 @@ def companion_ask(body: AskBody, user: dict = Depends(current_user)):
     return {"answer": text, "mode": mode, "sources": passages}
 
 
-# ---------------- Courses: subject PDF -> 4 parts + final assessment + report ----------------
+# =====================================================================
+# 7. Courses: a subject PDF -> 4 parts + a final assessment + a report
+#    Each part has a short check (3 questions); the rest of each part's questions
+#    form Part 5, the final assessment. Parts unlock one after another.
+# =====================================================================
 class CourseBody(BaseModel):
     subject: str = Field(min_length=1, max_length=120)
     material_text: str = Field(min_length=200, max_length=200000)
     lang: Lang = "en"
 
 
-def _grade(p: int) -> str:
-    for cut, g in ((90, "A+"), (80, "A"), (70, "B"), (60, "C"), (50, "D")):
-        if p >= cut:
-            return g
+def _grade(percent: int) -> str:
+    for lowest, grade in ((90, "A+"), (80, "A"), (70, "B"), (60, "C"), (50, "D")):
+        if percent >= lowest:
+            return grade
     return "F"
 
 
@@ -853,11 +962,13 @@ def _course_or_404(cid: str, user: dict) -> dict:
 
 
 def _latest(user_email: str, quiz_id: str):
+    """The student's most recent attempt at this quiz, or None."""
     hits = [a for a in DB["attempts"] if a["student"] == user_email and a["quiz_id"] == quiz_id]
     return hits[-1] if hits else None
 
 
 def _course_state(cid: str, c: dict, email: str) -> dict:
+    """The course as the student sees it: which parts are unlocked/done, scores and progress (out of 5)."""
     parts, prev_done = [], True
     for i, p in enumerate(c["parts"]):
         a = _latest(email, p["quiz_id"])
@@ -886,10 +997,9 @@ def create_course(body: CourseBody, user: dict = Depends(require("student"))):
         chunks = quizgen.split_parts(body.material_text, 4)
     except quizgen.NotEnoughMaterial as e:
         raise HTTPException(422, str(e))
-    cid = uuid.uuid4().hex[:10]
+    cid = new_id(10)
     parts, final_qs, sources = [], [], set()
     # build the 4 parts' questions at the same time (4 AI calls in parallel instead of one after another)
-    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda ch: quizgen.part_questions(ch["title"], ch["text"], 6, body.lang, body.subject), chunks))
     for i, ch in enumerate(chunks):
@@ -899,17 +1009,17 @@ def create_course(body: CourseBody, user: dict = Depends(require("student"))):
         sources.add(src)
         for q in qs:
             q["part"] = i + 1
-        check, rest = qs[:3], qs[3:]
-        final_part = rest if len(rest) >= 2 else qs[-2:]  # reuse if the part is short
-        qid = uuid.uuid4().hex[:10]
+        check, rest = qs[:3], qs[3:]                          # 3 questions for the part's check
+        final_part = rest if len(rest) >= 2 else qs[-2:]      # the rest go to the final (reuse 2 if the part is short)
+        qid = new_id(10)
         DB["quizzes"][qid] = {"subject": f"{body.subject.strip()} - Part {i + 1}", "questions": check, "source": src,
                               "owner": user["email"], "created": now(), "course_id": cid, "kind": "part"}
         parts.append({**ch, "quiz_id": qid})
         for q in final_part:
             final_qs.append({**q, "id": f"f{len(final_qs) + 1}"})
-    fid = uuid.uuid4().hex[:10]
+    fid = new_id(10)
     DB["quizzes"][fid] = {"subject": f"{body.subject.strip()} - Final assessment", "questions": final_qs,
-                          "source": "llm" if "llm" in sources else sorted(sources)[0], "owner": user["email"],
+                          "source": "ai" if "ai" in sources else sorted(sources)[0], "owner": user["email"],
                           "created": now(), "course_id": cid, "kind": "final"}
     DB["courses"][cid] = {"owner": user["email"], "subject": body.subject.strip(), "lang": body.lang, "parts": parts,
                           "final_quiz_id": fid, "created": now(), "source": DB["quizzes"][fid]["source"]}
@@ -946,6 +1056,7 @@ def delete_course(cid: str, user: dict = Depends(require("student"))):
 
 @app.get("/courses/{cid}/report")
 def course_report(cid: str, user: dict = Depends(require("student"))):
+    """Per-part score = 40% part check + 60% that part's questions in the final; overall the same way."""
     c = _course_or_404(cid, user)
     st = _course_state(cid, c, user["email"])
     fa = _latest(user["email"], c["final_quiz_id"])
@@ -983,7 +1094,11 @@ def course_report(cid: str, user: dict = Depends(require("student"))):
     }
 
 
-# ---------------- Weekly AI quizzes (teacher schedules, auto-generated every week) ----------------
+# =====================================================================
+# 8. Weekly AI quizzes
+#    The teacher uploads notes once; they are split into one part per week, and a
+#    background task releases that week's quiz at the chosen day and time.
+# =====================================================================
 IST = timezone(timedelta(minutes=int(os.getenv("TZ_OFFSET_MINUTES", "330"))))  # India time by default
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -1001,12 +1116,14 @@ class ScheduleBody(BaseModel):
 
 
 def _next_slot(weekday: int, hhmm: str, after: datetime) -> datetime:
-    h, m = (int(x) for x in hhmm.split(":"))
+    """The next time it is `weekday` at `hhmm` (India time) after `after`, in UTC."""
+    hour, minute = (int(x) for x in hhmm.split(":"))
     local = after.astimezone(IST)
-    cand = local.replace(hour=h, minute=m, second=0, microsecond=0) + timedelta(days=(weekday - local.weekday()) % 7)
-    if cand <= local:
-        cand += timedelta(days=7)
-    return cand.astimezone(timezone.utc)
+    days_ahead = (weekday - local.weekday()) % 7
+    slot = local.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=days_ahead)
+    if slot <= local:
+        slot += timedelta(days=7)
+    return slot.astimezone(timezone.utc)
 
 
 def _my_schedule(sid: str, user: dict) -> dict:
@@ -1046,9 +1163,9 @@ async def _release_week(sid: str) -> dict:
         sc["last_error"] = f"Week {k}: {e}"
         save()
         raise HTTPException(422, sc["last_error"])
-    qid = uuid.uuid4().hex[:10]
+    qid = new_id(10)
     DB["quizzes"][qid] = {"subject": sc["title"], "questions": qs, "source": source, "owner": sc["teacher"], "created": now()}
-    tid = uuid.uuid4().hex[:8]
+    tid = new_id(8)
     due = (datetime.now(IST) + timedelta(days=7)).date().isoformat()
     DB["tests"][tid] = {"title": f"{sc['title']} - Week {k}: {part['title']}", "quiz_id": qid, "class_name": sc["class_name"],
                         "due_date": due, "teacher": sc["teacher"], "created": now(), "status": "draft",
@@ -1093,9 +1210,9 @@ async def create_schedule(body: ScheduleBody, user: dict = Depends(require("teac
         parts = quizgen.split_parts(body.material_text, body.weeks)
     except quizgen.NotEnoughMaterial:
         raise HTTPException(422, f"The notes are too short for {body.weeks} weeks. Upload more notes or choose fewer weeks.")
-    sid = uuid.uuid4().hex[:8]
+    sid = new_id(8)
     DB["schedules"][sid] = {
-        "teacher": user["email"], "title": body.title.strip(), "class_name": " ".join(body.class_name.split()),
+        "teacher": user["email"], "title": body.title.strip(), "class_name": tidy(body.class_name),
         "parts": parts, "weekday": body.weekday, "time": body.time, "num_questions": body.num_questions, "lang": body.lang,
         "status": "active", "next_week": 1, "created": now(), "released_tests": [],
         "next_run": _next_slot(body.weekday, body.time, datetime.now(timezone.utc)).isoformat(),
@@ -1109,7 +1226,8 @@ async def create_schedule(body: ScheduleBody, user: dict = Depends(require("teac
 
 @app.get("/teacher/schedules")
 def list_schedules(user: dict = Depends(require("teacher"))):
-    return {"schedules": [_schedule_view(sid, sc) for sid, sc in reversed(list(DB["schedules"].items())) if sc["teacher"] == user["email"]]}
+    mine = [_schedule_view(sid, sc) for sid, sc in reversed(list(DB["schedules"].items())) if sc["teacher"] == user["email"]]
+    return {"schedules": mine}
 
 
 @app.post("/teacher/schedules/{sid}/run")
@@ -1139,23 +1257,47 @@ def delete_schedule(sid: str, user: dict = Depends(require("teacher"))):
     return {"status": "deleted"}
 
 
-# ---- Students: their class's notes, for private AI practice ----
+# =====================================================================
+# 9. Class notes for students
+#    Notes shared by their teachers, plus weekly-quiz notes. Practice on them stays private.
+# =====================================================================
 def _class_schedule(sid: str, user: dict) -> dict:
-    sc = DB["schedules"].get(sid)
+    sc = DB["schedules"].get(sid) or DB["materials"].get(sid)
     if not sc or norm(sc["class_name"]) != norm(user.get("class_name")):
         raise HTTPException(404, "These notes are not shared with your class.")
     return sc
 
 
+def _shared_notes_view(notes_id: str, item: dict, kind: str) -> dict:
+    """One set of class notes for the student page. kind: 'notes' (subject notes) or 'weekly' (weekly-quiz notes)."""
+    weekly = kind == "weekly"
+    return {
+        "notes_id": notes_id,
+        "kind": kind,
+        "title": item["title"],
+        "teacher": DB["users"].get(item["teacher"], {}).get("name", ""),
+        "weeks": len(item["parts"]),
+        "released": item["next_week"] - 1 if weekly else 0,
+        "status": item["status"] if weekly else "notes",
+        "next_quiz": item.get("next_run") if weekly and item["status"] == "active" else None,
+        "day": DAYS[item["weekday"]] if weekly else "",
+        "time": item["time"] if weekly else "",
+        "created": item["created"],
+        "parts": [{"week": i + 1, "title": p["title"], "key_terms": p["key_terms"], "text": p["text"]}
+                  for i, p in enumerate(item["parts"])],
+    }
+
+
 @app.get("/me/class-notes")
 def class_notes(user: dict = Depends(require("student"))):
+    my_class = norm(user.get("class_name"))
     out = []
+    for mid, m in reversed(list(DB["materials"].items())):
+        if norm(m["class_name"]) == my_class:
+            out.append(_shared_notes_view(mid, m, "notes"))
     for sid, sc in reversed(list(DB["schedules"].items())):
-        if norm(sc["class_name"]) == norm(user.get("class_name")):
-            out.append({"notes_id": sid, "title": sc["title"], "teacher": DB["users"].get(sc["teacher"], {}).get("name", ""),
-                        "weeks": len(sc["parts"]), "released": sc["next_week"] - 1, "status": sc["status"],
-                        "next_quiz": sc.get("next_run") if sc["status"] == "active" else None, "day": DAYS[sc["weekday"]], "time": sc["time"],
-                        "parts": [{"week": i + 1, "title": p["title"], "key_terms": p["key_terms"], "text": p["text"]} for i, p in enumerate(sc["parts"])]})
+        if norm(sc["class_name"]) == my_class:
+            out.append(_shared_notes_view(sid, sc, "weekly"))
     return {"notes": out}
 
 
@@ -1170,51 +1312,92 @@ def class_notes_quiz(sid: str, body: ClassQuizBody, user: dict = Depends(require
     """A private AI practice quiz from the teacher's notes. Never shown to the teacher."""
     sc = _class_schedule(sid, user)
     if body.week is not None and not 1 <= body.week <= len(sc["parts"]):
-        raise HTTPException(400, "No such week.")
+        raise HTTPException(400, "No such part.")
+    unit = "Week" if sid in DB["schedules"] else "Part"
     text = sc["parts"][body.week - 1]["text"] if body.week else "\n\n".join(p["text"] for p in sc["parts"])
-    label = f"{sc['title']} - Week {body.week} practice" if body.week else f"{sc['title']} - practice"
+    label = f"{sc['title']} - {unit} {body.week} practice" if body.week else f"{sc['title']} - practice"
     qid = _make_quiz(label, text, body.num_questions, user["email"], body.lang)
     save()
     return _public_quiz(qid)
 
 
-# ---------------- Free voice mock interview (used when ElevenLabs is unavailable) ----------------
+# =====================================================================
+# 10. Viva and interview: the free voice examiner
+#    Used when ElevenLabs is unavailable. The browser speaks and listens; the AI is the examiner.
+# =====================================================================
 class InterviewTurn(BaseModel):
     role: Literal["interviewer", "student"]
     text: str = Field(max_length=4000)
 
 
 class InterviewBody(BaseModel):
-    subject: str = Field(min_length=1, max_length=120)
+    subject: str = Field("", max_length=120)
     weak_topics: str = Field("", max_length=600)
     lang: Lang = "en"
-    history: List[InterviewTurn] = Field(default_factory=list, max_length=40)
+    mode: Literal["viva", "interview"] = "viva"
+    level: int = Field(1, ge=1, le=3)
+    context: str = Field("", max_length=4000)
+    role: str = Field("", max_length=120)
+    history: List[InterviewTurn] = Field(default_factory=list, max_length=60)
+
+
+LEVELS = {
+    1: "LEVEL 1 - BASIC: clear, direct questions on fundamentals and definitions; one idea per question; be encouraging.",
+    2: "LEVEL 2 - INTERMEDIATE: 'why' and 'how' questions, comparisons, applying concepts to a small example; ask ONE follow-up when an answer is shallow.",
+    3: ("LEVEL 3 - ADVANCED (tough): twisted and tricky questions, edge cases, 'what if' scenarios, questions that combine two or more concepts, "
+        "design/trade-off questions; challenge the student's answer with a counter-question ('are you sure? what happens if...'); "
+        "probe for depth until they reach their limit. Stay polite, never rude."),
+}
+
+
+def questions_for_level(level: int) -> int:
+    return 5 if level < 3 else 6
+
+
+def interview_prompt(body, user_name: str, asked: int) -> str:
+    """Instructions for the AI examiner: who it is, what to ask from, the level, and what to do this turn."""
+    lang = quizgen.LANGS.get(body.lang, "English")
+    total = questions_for_level(body.level)
+    if body.mode == "viva":
+        who = (f"You are the ClassMind viva examiner running a spoken viva (oral exam) for an Indian engineering student named {user_name}"
+               f"{' on ' + body.subject if body.subject else ''}. Ask ONLY about what is in these notes:\n{body.context or '(no notes given: use the core topics of the subject)'}\n"
+               f"Weak topics from the student's quizzes (focus on them if they appear in the notes): {body.weak_topics or 'none'}.")
+    else:
+        who = (f"You are an experienced technical interviewer at a top company interviewing {user_name}"
+               f"{' for the role of ' + body.role if body.role else ''}. Base your questions on this resume brief:\n{body.context}\n"
+               "Mix: questions about their projects (what, why that tech, challenges, what they would change), the skills they list, "
+               "and problem-solving. Test whether the claims on the resume are real.")
+    # what to do in this turn
+    if asked == 0 and not body.history:
+        step = "This is the start: greet the candidate by name in one sentence, say what this session is, then ask question 1.\n"
+    elif asked < total:
+        step = "Continue: react to the last answer, then ask the next question.\n"
+    else:
+        session = "viva" if body.mode == "viva" else "interview"
+        step = (f"The candidate has answered question {total}: react briefly, then give final feedback: an overall score out of 10, two strengths, "
+                f"the two areas to improve first, one tip for a real {session}, then thank them and say goodbye. Set finished to true.\n")
+
+    return (
+        f"{who}\n{LEVELS[body.level]}\n"
+        f"Speak ONLY in {lang} (keep technical terms in English). {total} questions in total, ONE at a time. After each answer react in one short "
+        "sentence (what was right; the correct point if something was wrong or missing). Keep every turn short and spoken: no lists, no markdown, no emojis.\n"
+        f"Questions asked so far: {asked}.\n"
+        + step
+    )
 
 
 @app.post("/interview/turn")
 def interview_turn(body: InterviewBody, user: dict = Depends(require("student"))):
     """One turn of the spoken viva. The browser does the speaking and listening; Gemini (or local Ollama) is the examiner."""
     if not quizgen.llm_enabled():
-        raise HTTPException(503, "The free interview needs the AI (Gemini key or Ollama) on the server.")
+        raise HTTPException(503, "The free interview needs the AI (Gemini, a second cloud AI or Ollama) on the server.")
     asked = sum(1 for t in body.history if t.role == "interviewer")
-    convo = "\n".join(f"{'Interviewer' if t.role == 'interviewer' else 'Student'}: {t.text}" for t in body.history[-20:])
-    lang = quizgen.LANGS.get(body.lang, "English")
-    prompt = (
-        f"You are the ClassMind Mock Interviewer, a calm, encouraging examiner running a short spoken viva for an Indian engineering student named {user['name']}.\n"
-        f"Subject: {body.subject}. The student's weak topics from quizzes: {body.weak_topics or 'none yet'}.\n"
-        f"Speak ONLY in {lang} (keep technical terms in English). Rules: 5 questions in total, ONE at a time; start easy, then go deeper; "
-        "at least 3 questions on the weak topics (if none, cover core topics). After each answer react in one short sentence: what was right, "
-        "and the correct point if something was wrong or missing. If the student doesn't know, give a one-line hint once. "
-        "Keep every turn short and spoken: no lists, no markdown, no emojis.\n"
-        f"Questions asked so far: {asked}.\n"
-        + ("This is the start: greet the student by name in one sentence, then ask question 1.\n" if not body.history else
-           "Continue: react to the student's last answer, then ask the next question.\n" if asked < 5 else
-           "The student has answered question 5: react briefly, then give the final feedback: an overall score out of 10, two things done well, "
-           "the two topics to revise first, one tip for a real viva, then thank them and say goodbye. Set finished to true.\n")
-        + f"\nConversation so far:\n{convo or '(none)'}\n\n"
-        'Return JSON only: {"say": "what you say aloud", "finished": true|false, "score_out_of_10": number or null, '
-        '"strengths": [strings], "revise_topics": [strings]}'
-    )
+    total = questions_for_level(body.level)
+    convo = "\n".join(f"{'Interviewer' if t.role == 'interviewer' else 'Candidate'}: {t.text}" for t in body.history[-24:])
+    prompt = (interview_prompt(body, user["name"], asked)
+              + f"\nConversation so far:\n{convo or '(none)'}\n\n"
+              'Return JSON only: {"say": "what you say aloud", "finished": true|false, "score_out_of_10": number or null, '
+              '"strengths": [strings], "revise_topics": [strings]}')
     raw = quizgen.llm(prompt, json_mode=True)
     try:
         out = json.loads(raw) if raw else None
@@ -1223,18 +1406,140 @@ def interview_turn(body: InterviewBody, user: dict = Depends(require("student"))
         say = str(out["say"]).strip()
     except Exception:
         raise HTTPException(503, "The AI examiner is busy right now. Wait a few seconds and press Try again.")
-    finished = bool(out.get("finished")) and asked >= 5
+    finished = bool(out.get("finished")) and asked >= total
     score = out.get("score_out_of_10")
     return {
-        "say": say, "finished": finished, "question_number": min(asked + (0 if finished else 1), 5),
+        "say": say, "finished": finished, "question_number": min(asked + (0 if finished else 1), total), "total": total,
         "score_out_of_10": score if finished and isinstance(score, (int, float)) else None,
         "strengths": [str(x) for x in (out.get("strengths") or [])][:3] if finished else [],
         "revise_topics": [str(x) for x in (out.get("revise_topics") or [])][:3] if finished else [],
-        "engine": "gemini" if os.getenv("LLM_API_KEY") and time.time() >= quizgen._GEMINI_PAUSED_UNTIL else "local",
+        "engine": "gemini" if quizgen.gemini_ready() else "local",
     }
 
 
+# =====================================================================
+# 11. Subject notes shared by teachers
+# =====================================================================
+class MaterialBody(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    class_name: str = Field(min_length=1, max_length=60)
+    material_text: str = Field(min_length=50, max_length=200000)
+
+
+def _split_for_reading(text: str) -> list:
+    """Split shared notes into readable parts (about 2,500 characters each, at most 8)."""
+    n = max(1, min(8, len(quizgen.strip_images(text)) // 2500))
+    while n >= 1:
+        try:
+            parts = quizgen.split_parts(text, n)
+            if parts:
+                return parts
+        except quizgen.NotEnoughMaterial:
+            pass
+        n -= 1
+    terms = quizgen.key_terms(text)[:6]
+    return [{"title": "Notes", "text": text, "key_terms": terms}]
+
+
+def _my_material(mid: str, user: dict) -> dict:
+    """The teacher's own shared notes, or 404."""
+    m = DB["materials"].get(mid)
+    if not m or m["teacher"] != user["email"]:
+        raise HTTPException(404, "Notes not found.")
+    return m
+
+
+@app.post("/teacher/materials")
+def add_material(body: MaterialBody, user: dict = Depends(require("teacher"))):
+    """Share notes with a class. Students see them under Class notes, split into readable parts."""
+    mid = new_id(8)
+    parts = _split_for_reading(body.material_text)
+    DB["materials"][mid] = {"teacher": user["email"], "title": body.title.strip(), "class_name": tidy(body.class_name),
+                            "text": body.material_text, "parts": parts, "created": now()}
+    save()
+    return {"material_id": mid, "parts": len(parts), "students": len(students_in_class(body.class_name))}
+
+
+@app.get("/teacher/materials")
+def list_materials(user: dict = Depends(require("teacher"))):
+    mine = []
+    for mid, m in reversed(list(DB["materials"].items())):
+        if m["teacher"] != user["email"]:
+            continue
+        mine.append({"material_id": mid, "title": m["title"], "class_name": m["class_name"],
+                     "parts": [p["title"] for p in m["parts"]], "characters": len(quizgen.strip_images(m["text"])),
+                     "figures": m["text"].count("[[img:"), "created": m["created"]})
+    return {"materials": mine}
+
+
+@app.get("/teacher/materials/{mid}")
+def get_material(mid: str, user: dict = Depends(require("teacher"))):
+    m = _my_material(mid, user)
+    return {"material_id": mid, "title": m["title"], "class_name": m["class_name"], "text": m["text"]}
+
+
+@app.delete("/teacher/materials/{mid}")
+def delete_material(mid: str, user: dict = Depends(require("teacher"))):
+    _my_material(mid, user)
+    DB["materials"].pop(mid)
+    save()
+    return {"status": "deleted"}
+
+
+@app.get("/me/notes/{nid}")
+def get_my_note(nid: str, user: dict = Depends(current_user)):
+    n = DB["notes"].get(user["email"], {}).get(nid)
+    if not n:
+        raise HTTPException(404, "Note not found.")
+    return {"note_id": nid, "title": n["title"], "text": n["text"]}
+
+
+# ---- Viva and interview: turn notes or a resume into a short brief ----
+class PrepareBody(BaseModel):
+    mode: Literal["viva", "interview"]
+    text: str = Field(min_length=30, max_length=200000)
+    subject: str = Field("", max_length=120)
+    role: str = Field("", max_length=120)
+
+
+@app.post("/interview/prepare")
+def interview_prepare(body: PrepareBody, user: dict = Depends(require("student"))):
+    """Turn notes (viva) or a resume (interview) into a compact brief the interviewer can use."""
+    text = quizgen.strip_images(body.text)
+    if body.mode == "viva":
+        ask = (f"These are a student's study notes{' on ' + body.subject if body.subject else ''}. Write a compact brief for a viva examiner: "
+               "the main topics and, under each, the key definitions, facts, formulas, steps and comparisons (as short lines). "
+               "Cover the WHOLE notes evenly. Maximum 2,500 characters. Plain text only.")
+    else:
+        ask = ("This is a candidate's resume. Write a compact brief for a technical interviewer: name, education, skills (grouped), "
+               "each project (what it does, tech used, the candidate's role, any numbers), internships/experience, achievements, "
+               f"and 3-5 claims worth probing deeply.{' Target role: ' + body.role + '.' if body.role else ''} "
+               "Maximum 2,500 characters. Plain text only. Do not invent anything not in the resume.")
+    brief = quizgen.llm(f"{ask}\n\n---\n{text[:15000]}") if quizgen.llm_enabled() else None
+    if brief:
+        brief = re.sub(r"<think>.*?</think>", "", brief, flags=re.S).strip()
+    source = "ai" if brief else "text"
+    if not brief:  # AI busy: use the start of the text itself
+        brief = re.sub(r"\s+", " ", text)[:2500]
+    return {"context": brief[:3000], "source": source}
+
+
+# =====================================================================
+# 12. Health check
+# =====================================================================
 @app.get("/health")
 def health():
-    return {"status": "ok", "users": len(DB["users"]), "automation": bool(N8N_WEBHOOK_URL), "reminders": bool(N8N_REMINDER_URL),
-            "password_reset": bool(N8N_RESET_URL), "email_verification": bool(N8N_VERIFY_URL), "ai": quizgen.llm_enabled(), "gemini": bool(os.getenv("LLM_API_KEY")), "ollama": os.getenv("OLLAMA_MODEL") or False}
+    """Is the server up, and what is configured? (open http://<server>:8000/health)"""
+    return {
+        "status": "ok",
+        "users": len(DB["users"]),
+        "database": STORE.mode,
+        "automation": bool(N8N_WEBHOOK_URL),
+        "reminders": bool(N8N_REMINDER_URL),
+        "password_reset": bool(N8N_RESET_URL),
+        "email_verification": bool(N8N_VERIFY_URL),
+        "ai": quizgen.llm_enabled(),
+        "gemini": bool(os.getenv("LLM_API_KEY")),
+        "cloud2": os.getenv("CLOUD2_MODEL") if os.getenv("CLOUD2_API_KEY") else False,
+        "ollama": os.getenv("OLLAMA_MODEL") or False,
+    }

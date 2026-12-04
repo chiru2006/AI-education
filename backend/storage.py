@@ -26,7 +26,7 @@ def empty() -> dict:
     """The data of a brand-new ClassMind."""
     return {
         "users": {}, "tokens": {}, "quizzes": {}, "tests": {}, "attempts": [], "resets": {},
-        "notes": {}, "courses": {}, "verifies": {}, "schedules": {}, "materials": {}, "files": {},
+        "notes": {}, "courses": {}, "verifies": {}, "schedules": {}, "materials": {}, "files": {}, "interviews": {},
     }
 
 
@@ -122,6 +122,9 @@ TABLES = [
           [("owner", "owner"), ("title", "title"), ("kind", "kind"), ("subject", "subject"),
            ("class_name", "class_name"), ("created_at", "created")],
           _rows_of("files"), _put_into("files")),
+    Table("interviews", "id",
+          [("student", "student"), ("mode", "mode"), ("subject", "subject"), ("created_at", "created")],
+          _rows_of("interviews"), _put_into("interviews")),
 ]
 
 

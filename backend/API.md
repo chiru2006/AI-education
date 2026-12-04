@@ -20,6 +20,11 @@ Requests marked 🔒 need `Authorization: Bearer <token>` (token comes from sign
 | POST | /submit-attempt | 🔒 student | `{quiz_id, answers:{qid: index}, seconds?}` | `{score, total, percent, topics, review}` |
 | GET | /me/tests | 🔒 student | - | tests for my class (+ done/score) |
 | GET | /me/attempts | 🔒 student | - | `{attempts, subjects}` |
+| DELETE | /me/attempts/practice | 🔒 student | - | clears own practice quizzes (tests and courses kept) `{removed}` |
+| GET | /interview/history | 🔒 student | - | past viva / interview report cards, newest first `{history}` |
+| POST | /interview/history | 🔒 student | `{mode, level, subject, review}` | saves a premium-voice report `{id}` |
+| DELETE | /interview/history/{id} | 🔒 student | - | deletes one report |
+| DELETE | /interview/history | 🔒 student | - | clears all reports `{removed}` |
 | GET | /me/gap-report | 🔒 student | - | `{topics}` |
 | POST | /assign-test | 🔒 teacher | `{title, class_name, due_date?, material_text?, num_questions, lang, publish?}` | creates a **draft** (or publishes if `publish: true`) |
 | GET | /teacher/tests/{id} | 🔒 teacher | - | test with questions and answers (for review) |

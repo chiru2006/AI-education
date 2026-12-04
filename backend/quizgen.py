@@ -58,6 +58,104 @@ def split_sentences(text: str) -> List[str]:
 # 1. Text helpers
 # =====================================================================
 
+# ---- page headers, footers and page numbers ----------------------------------
+# PDFs repeat the same lines on every page ("Artificial Intelligence [BAD402]",
+# "Ms. X, Assistant Professor, Dept of AI&ML", "1", "Page 3 of 40"). They are not
+# study material, so they are removed before any quiz, course or viva uses the notes.
+
+PAGE_NUMBER = re.compile(
+    r"^\s*(?:page\s*)?[-–(\[]?\s*\d{1,4}\s*[-–)\]]?\s*(?:(?:of|/)\s*\d{1,4})?\s*"
+    r"(?:\|\s*p\s*a\s*g\s*e)?\s*$", re.I)
+
+
+def _line_key(line: str) -> str:
+    """Compare lines ignoring case, spacing and numbers (so 'Page 3' and 'Page 4' match)."""
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", line.lower())).strip()
+
+
+def _could_be_furniture(line: str) -> bool:
+    """Headers and footers are short and are not sentences."""
+    text = line.strip()
+    return (0 < len(text) <= 120 and len(text.split()) <= 14 and "[[img:" not in text
+            and not text.endswith((".", "?", ":")))
+
+
+def _is_heading_line(line: str) -> bool:
+    """'Module 4', 'Unit 2: Search' repeated on every page: keep it once, it is a real heading."""
+    return bool(re.match(r"^\s*(?:unit|chapter|module|lesson|part)\s+[0-9ivx]+\b", line, re.I))
+
+
+def strip_page_furniture(pages: List[str]) -> List[str]:
+    """Remove lines that sit at the top or bottom of many pages (headers / footers) and page numbers.
+    `pages` is the text of each PDF page."""
+    if len(pages) < 3:
+        return [_drop_page_numbers(p) for p in pages]
+    edge_counts = Counter()
+    for page in pages:
+        lines = [l for l in page.splitlines() if l.strip()]
+        edges = set(_line_key(l) for l in lines[:4] + lines[-4:] if _could_be_furniture(l))
+        edge_counts.update(k for k in edges if k and k != "#")
+    repeated = {k for k, c in edge_counts.items() if c >= max(2, len(pages) * 0.3)}
+    cleaned, headings_kept = [], set()
+    for page in pages:
+        lines = page.splitlines()
+        filled = [i for i, l in enumerate(lines) if l.strip()]
+        edge_rows = set(filled[:5] + filled[-5:])
+        keep = []
+        for i, line in enumerate(lines):
+            key = _line_key(line)
+            if i in edge_rows and PAGE_NUMBER.match(line):
+                continue
+            if i in edge_rows and key in repeated:
+                if _is_heading_line(line) and line.strip().lower() not in headings_kept:
+                    headings_kept.add(line.strip().lower())   # first 'Module 4' stays as a heading
+                    keep.append(line)
+                continue
+            keep.append(line)
+        cleaned.append("\n".join(keep))
+    return cleaned
+
+
+def _drop_page_numbers(page: str) -> str:
+    lines = page.splitlines()
+    filled = [i for i, l in enumerate(lines) if l.strip()]
+    edges = set(filled[:2] + filled[-2:])
+    return "\n".join(l for i, l in enumerate(lines) if not (i in edges and PAGE_NUMBER.match(l)))
+
+
+def clean_notes(text: str) -> str:
+    """Same idea for notes that are already one block of text (pasted notes, older uploads):
+    a short line that repeats 3+ times and is not a sentence is a header/footer, and a lone
+    number or 'Page N' next to one of them is a page number."""
+    if not text:
+        return text or ""
+    lines = text.splitlines()
+    counts = Counter(_line_key(l) for l in lines if l.strip())
+
+    def is_furniture(line: str) -> bool:
+        key = _line_key(line)
+        return counts[key] >= 3 and len(line.split()) >= 2 and _could_be_furniture(line) and key != "#"
+
+    drop, headings_kept = set(), set()
+    for i, line in enumerate(lines):
+        if line.strip() and is_furniture(line):
+            if _is_heading_line(line) and line.strip().lower() not in headings_kept:
+                headings_kept.add(line.strip().lower())
+                continue
+            drop.add(i)
+    for i, l in enumerate(lines):
+        if l.strip() and re.match(r"^\s*page\s*\d+", l, re.I) and PAGE_NUMBER.match(l):
+            drop.add(i)
+    # lone numbers right next to a removed header/footer are page numbers
+    for i in sorted(drop):
+        for j in (i - 2, i - 1, i + 1, i + 2):
+            if 0 <= j < len(lines) and j not in drop and re.fullmatch(r"\s*\d{1,4}\s*", lines[j]):
+                drop.add(j)
+    if not drop:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(l for i, l in enumerate(lines) if i not in drop))
+
+
 # "1.", "2.3", "3)", "Unit 2", "Chapter 4", "Module 1" at the start of a heading
 NUMBERING = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?|(?:unit|chapter|module|lesson|part)\s+[0-9ivx]+)[\s:.\-]+", re.I)
 
@@ -507,6 +605,8 @@ def _from_llm(subject: str, text: str, n: int, lang: str = "en"):
     prompt = (
         f"Write {n} multiple-choice exam questions for engineering students on {subject}. {source}\n"
         "Cover the most important concepts across different parts of the notes, not small details. "
+        "Never ask about page headers or footers, page numbers, the teacher's or author's name, the college or department, "
+        "the course code or the module number: they are not study material. "
         "Each question has exactly one correct option; the three wrong options must be plausible but clearly wrong according to the notes. "
         f"Write the questions and options in {LANGS.get(lang, 'English')}; keep technical terms in English where natural. "
         + topic_rule +
@@ -566,7 +666,7 @@ def _from_llm(subject: str, text: str, n: int, lang: str = "en"):
 def generate(subject: str, text: Optional[str], n: int = 6, lang: str = "en"):
     """Make n questions (2-15) from the notes. Returns (questions, source) with source 'ai' or 'notes'."""
     n = max(2, min(n, 15))
-    text, figure_ids = prepare_figures(text or "")
+    text, figure_ids = prepare_figures(clean_notes(text or ""))
     text = text.strip()
 
     # Questions only ever come from the user's notes, never from the AI's general knowledge.
@@ -774,7 +874,7 @@ BM25_B = 0.75    # how much long passages are penalised
 def _passages(text: str, size: int = 3):
     """Cut notes into passages of `size` sentences, each with its section heading."""
     passages = []
-    for heading, body in _sections(text):
+    for heading, body in _sections(clean_notes(text)):
         sentences = split_sentences(body)
         for i in range(0, len(sentences), size):
             passages.append((heading, " ".join(sentences[i:i + size])))
@@ -933,7 +1033,7 @@ def _part_title(group: list, terms: List[str], index: int, earlier: list) -> str
 def split_parts(text: str, n: int = 4):
     """Split notes into n parts of similar size, keeping sections together.
     Returns [{title, text, key_terms}]."""
-    sections = [(heading, body) for heading, body in _sections(text) if body.strip()]
+    sections = [(heading, body) for heading, body in _sections(clean_notes(text)) if body.strip()]
     units = _units_for_splitting(sections)
 
     if len(units) < n:

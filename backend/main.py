@@ -35,7 +35,7 @@ import re
 import secrets
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Literal, Optional
@@ -442,7 +442,7 @@ async def _read_pdf(data: bytes):
         raise HTTPException(400, "Could not read this PDF.")
 
     # 1. text and pictures of every page
-    page_texts, page_images, seen_ids = [], [], set()
+    page_texts, page_images, seen_ids, image_pages = [], [], set(), Counter()
     for page in pages:
         try:
             page_texts.append(page.extract_text() or "")
@@ -454,12 +454,22 @@ async def _read_pdf(data: bytes):
                 if len(seen_ids) >= MAX_FIGURES * 2:
                     break
                 saved = _save_image(picture.image)
-                if saved and saved[0] not in seen_ids:   # the same logo on every page is kept once
+                if saved:
+                    image_pages[saved[0]] += 1
+                if saved and saved[0] not in seen_ids:   # the same picture is kept once
                     seen_ids.add(saved[0])
                     images.append(saved)
         except Exception:
             pass
         page_images.append(images)
+
+    # a picture on many pages (college logo in the header) is not a figure: skip it, which also saves AI time
+    if len(pages) >= 3:
+        logos = {i for i, c in image_pages.items() if c >= max(2, len(pages) * 0.3)}
+        page_images = [[im for im in images if im[0] not in logos] for images in page_images]
+
+    # headers, footers and page numbers repeat on every page: they are not notes
+    page_texts = quizgen.strip_page_furniture(page_texts)
 
     # 2. pages with (almost) no text but a picture are scans: let the AI read them
     scanned = 0
@@ -491,7 +501,7 @@ async def _read_pdf(data: bytes):
     for (page, image_id, _), description in zip(all_figures, descriptions):
         marker = f"[[img:{image_id}]]" + (f" Figure: {description}" if description else "")
         figures_per_page[page].append((marker, description))
-    text = "\n".join(_place_figures(page_texts[i], figures_per_page[i]) for i in range(len(page_texts)))
+    text = quizgen.clean_notes("\n".join(_place_figures(page_texts[i], figures_per_page[i]) for i in range(len(page_texts))))
 
     if len(quizgen.strip_images(text).strip()) < 50:
         raise HTTPException(400, "This PDF has no readable text. Upload clearer pages or paste the notes as text.")
@@ -523,7 +533,7 @@ async def _extract(name: str, data: bytes):
     if name.endswith((".png", ".jpg", ".jpeg", ".webp")):
         return await _read_photo(data), 1, 1
     if name.endswith((".txt", ".md")):
-        return data.decode("utf-8", errors="ignore"), 0, 0
+        return quizgen.clean_notes(data.decode("utf-8", errors="ignore")), 0, 0
     raise HTTPException(400, "Upload a PDF, a photo (JPG/PNG) or a .txt file.")
 
 
@@ -667,7 +677,8 @@ def my_attempts(user: dict = Depends(require("student"))):
         s["count"] += 1
     return {
         "attempts": [
-            {"subject": a["subject"], "quiz_id": a["quiz_id"], "test_id": a.get("test_id"), "score": a["score"], "total": a["total"], "at": a["at"]}
+            {"subject": a["subject"], "quiz_id": a["quiz_id"], "test_id": a.get("test_id"),
+             "course_id": a.get("course_id"), "score": a["score"], "total": a["total"], "at": a["at"]}
             for a in reversed(mine)
         ],
         "subjects": sorted(
@@ -675,6 +686,20 @@ def my_attempts(user: dict = Depends(require("student"))):
             key=lambda x: -x["attempts"],
         ),
     }
+
+
+@app.delete("/me/attempts/practice")
+def clear_practice_history(user: dict = Depends(require("student"))):
+    """Delete the student's own practice quiz history. Tests set by teachers and course progress are kept."""
+    keep, removed = [], 0
+    for a in DB["attempts"]:
+        if a["student"] == user["email"] and not a.get("test_id") and not a.get("course_id"):
+            removed += 1
+        else:
+            keep.append(a)
+    DB["attempts"][:] = keep
+    save()
+    return {"removed": removed}
 
 
 @app.get("/me/gap-report")
@@ -1444,6 +1469,29 @@ def interview_turn(body: InterviewBody, user: dict = Depends(require("student"))
     }
 
 
+def _lagged(items) -> list:
+    """'Where you lagged': [{area, issue, fix}] cleaned up."""
+    out = []
+    for item in items or []:
+        if isinstance(item, dict) and (item.get("area") or item.get("issue")):
+            out.append({"area": str(item.get("area") or "")[:120], "issue": str(item.get("issue") or "")[:400],
+                        "fix": str(item.get("fix") or "")[:400]})
+    return out[:8]
+
+
+def _save_interview(user: dict, mode: str, level: int, subject: str, review: dict, voice: str) -> str:
+    """Keep the report in the student's history (newest 50)."""
+    iid = new_id(10)
+    DB["interviews"][iid] = {"student": user["email"], "mode": mode, "level": level, "subject": (subject or "")[:120],
+                             "voice": voice, "created": now(), "review": review}
+    mine = sorted((k for k, v in DB["interviews"].items() if v["student"] == user["email"]),
+                  key=lambda k: DB["interviews"][k]["created"])
+    for old in mine[:-50]:
+        DB["interviews"].pop(old, None)
+    save()
+    return iid
+
+
 @app.post("/interview/review")
 def interview_review(body: InterviewBody, user: dict = Depends(require("student"))):
     """Written report of a finished (or stopped) viva / interview: every question with the student's answer,
@@ -1479,7 +1527,10 @@ def interview_review(body: InterviewBody, user: dict = Depends(require("student"
         f"{transcript}\n\n"
         'Return JSON only: {"questions": [{"question": str, "your_answer": str (short summary of what the student said), '
         '"verdict": "correct" | "partly correct" | "wrong", "marks": 0-10, "what_was_right": str, "what_was_missing": str, '
-        '"model_answer": str}], "overall_score": 0-10, "strengths": [2 strings], "improve": [2-3 strings], "summary": str}'
+        '"model_answer": str}], "overall_score": 0-10, "strengths": [2 strings], '
+        '"lagged": [{"area": str (the concept or skill), "issue": str (what exactly went wrong), "fix": str (what to study or practise)}], '
+        '"improve": [2-3 strings], "summary": str}\n'
+        "In 'lagged' list every concept where the student lost marks (wrong, partly correct, shallow, or unclear), most important first."
     )
     raw = quizgen.llm(prompt, json_mode=True)
     try:
@@ -1506,7 +1557,7 @@ def interview_review(body: InterviewBody, user: dict = Depends(require("student"
         })
     # the overall score is the average of the marks, so it always matches the per-question table
     overall = round(sum(q["marks"] for q in questions) / len(questions), 1) if questions else 0
-    return {
+    review = {
         "mode": body.mode, "level": body.level, "answered": len(questions),
         "total": questions_for_level(body.level), "overall_score": overall,
         "correct": sum(q["verdict"] == "correct" for q in questions),
@@ -1514,9 +1565,55 @@ def interview_review(body: InterviewBody, user: dict = Depends(require("student"
         "wrong": sum(q["verdict"] == "wrong" for q in questions),
         "questions": questions,
         "strengths": [str(x) for x in (out.get("strengths") or [])][:3],
+        "lagged": _lagged(out.get("lagged")),
         "improve": [str(x) for x in (out.get("improve") or [])][:3],
         "summary": str(out.get("summary") or "")[:600],
     }
+    _save_interview(user, body.mode, body.level, body.subject or body.role, review, "free")
+    return review
+
+
+class SavedReview(BaseModel):
+    mode: Literal["viva", "interview"] = "viva"
+    level: int = Field(1, ge=1, le=3)
+    subject: str = Field("", max_length=120)
+    review: dict
+
+
+@app.post("/interview/history")
+def save_review(body: SavedReview, user: dict = Depends(require("student"))):
+    """Save the report the ElevenLabs examiner showed (premium voice)."""
+    if len(json.dumps(body.review)) > 60000:
+        raise HTTPException(413, "Report too large.")
+    return {"id": _save_interview(user, body.mode, body.level, body.subject, body.review, "premium")}
+
+
+@app.get("/interview/history")
+def review_history(user: dict = Depends(require("student"))):
+    """The student's past viva / interview reports, newest first."""
+    mine = [(k, v) for k, v in DB["interviews"].items() if v["student"] == user["email"]]
+    mine.sort(key=lambda kv: kv[1]["created"], reverse=True)
+    return {"history": [{"id": k, "mode": v["mode"], "level": v["level"], "subject": v["subject"], "voice": v.get("voice", ""),
+                         "created": v["created"], "review": v["review"]} for k, v in mine]}
+
+
+@app.delete("/interview/history/{iid}")
+def delete_review(iid: str, user: dict = Depends(require("student"))):
+    item = DB["interviews"].get(iid)
+    if not item or item["student"] != user["email"]:
+        raise HTTPException(404, "Not found.")
+    DB["interviews"].pop(iid)
+    save()
+    return {"status": "deleted"}
+
+
+@app.delete("/interview/history")
+def clear_review_history(user: dict = Depends(require("student"))):
+    mine = [k for k, v in DB["interviews"].items() if v["student"] == user["email"]]
+    for k in mine:
+        DB["interviews"].pop(k)
+    save()
+    return {"removed": len(mine)}
 
 
 # =====================================================================
@@ -1737,7 +1834,7 @@ def file_text(fid: str, user: dict = Depends(current_user)):
     f = _visible_file(fid, user)
     if not f.get("text"):
         raise HTTPException(422, "No text could be read from this file. Download it to view it.")
-    return {"file_id": fid, "title": f["title"], "text": f["text"]}
+    return {"file_id": fid, "title": f["title"], "text": quizgen.clean_notes(f["text"])}
 
 
 @app.get("/library/{fid}/download")

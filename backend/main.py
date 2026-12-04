@@ -63,6 +63,8 @@ N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "")
 N8N_REMINDER_URL = os.getenv("N8N_REMINDER_URL", "")
 N8N_RESET_URL = os.getenv("N8N_RESET_URL", "")
 N8N_VERIFY_URL = os.getenv("N8N_VERIFY_URL", "")
+N8N_FILES_URL = os.getenv("N8N_FILES_URL", "")      # emails a class when a teacher shares a file
+SITE_URL = os.getenv("SITE_URL", "").rstrip("/")    # the website address, used for links in emails
 SESSION_DAYS = int(os.getenv("SESSION_DAYS", "7"))
 DATA_FILE = os.getenv("DATA_FILE", "classmind_data.json")
 
@@ -1699,10 +1701,22 @@ async def upload_file(file: UploadFile = File(...), title: str = Form(""), kind:
         "text": text[:200000], "created": now(),
     }
     save()
+
+    # a teacher's shared file: email the class through n8n (Sona's "file-shared" workflow)
+    students = students_in_class(shared_class) if shared_class else []
+    emailed = False
+    if students and N8N_FILES_URL:   # (an empty URL would fall back to the test-assigned workflow)
+        f = DB["files"][fid]
+        emailed = await notify_n8n({
+            "event": "file_shared", "file_id": fid, "title": f["title"], "kind": f["kind"], "subject": f["subject"],
+            "class_name": shared_class, "teacher": user["name"], "filename": filename, "site_url": SITE_URL,
+            "student_emails": [s["email"] for s in students],
+        }, N8N_FILES_URL)
+
     view = _file_view(fid, DB["files"][fid])
     view["mine"] = True
     return {**view, "figures": figures, "scanned_pages": scanned, "text": text[:200000],
-            "students": len(students_in_class(shared_class)) if shared_class else 0}
+            "students": len(students), "emailed": emailed}
 
 
 @app.get("/library")
@@ -1763,6 +1777,7 @@ def health():
         "reminders": bool(N8N_REMINDER_URL),
         "password_reset": bool(N8N_RESET_URL),
         "email_verification": bool(N8N_VERIFY_URL),
+        "file_emails": bool(N8N_FILES_URL),
         "ai": quizgen.llm_enabled(),
         "gemini": bool(os.getenv("LLM_API_KEY")),
         "cloud2": os.getenv("CLOUD2_MODEL") if os.getenv("CLOUD2_API_KEY") else False,

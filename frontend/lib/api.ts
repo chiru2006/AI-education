@@ -6,7 +6,7 @@
 import { clearSession, token } from "./auth";
 import {
   AssignResponse, Attempt, ClassNotes, CompanionAnswer, Course, CourseReport, CourseSummary, EditableQuestion,
-  Lang, Material, MyTest, Note, Quiz, QuizResult, Role, Schedule, SubjectProgress, TeacherSummary, TeacherTest, User,
+  Lang, LibraryFile, Material, MyTest, Note, Quiz, QuizResult, Role, Schedule, SubjectProgress, TeacherSummary, TeacherTest, User,
 } from "./types";
 
 // The backend address, from .env.local (e.g. http://172.21.6.155:8000)
@@ -225,3 +225,38 @@ export const interviewTurn = (b: {
   subject: string; weak_topics: string; lang: Lang; mode: InterviewMode; level: number;
   context: string; role: string; history: InterviewTurn[];
 }) => call<InterviewReply>("/interview/turn", { body: b, timeoutMs: 120_000 });
+
+// ---------------------------------------------------------------------
+// Library: files saved on the server (teachers share with a class; students' files are private)
+// ---------------------------------------------------------------------
+
+export type UploadedFile = LibraryFile & { figures: number; scanned_pages: number; text: string; students: number };
+
+export function uploadToLibrary(file: File, info: { title?: string; kind?: string; subject?: string; class_name?: string } = {}) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("title", info.title ?? "");
+  form.append("kind", info.kind ?? "Notes");
+  form.append("subject", info.subject ?? "");
+  form.append("class_name", info.class_name ?? "");
+  return call<UploadedFile>("/library", { form, timeoutMs: 300_000 });
+}
+export const libraryFiles = () => call<{ files: LibraryFile[]; kinds: string[] }>("/library");
+export const libraryText = (id: string) => call<{ file_id: string; title: string; text: string }>(`/library/${id}/text`);
+export const deleteLibraryFile = (id: string) => call<{ status: string }>(`/library/${id}`, { method: "DELETE" });
+
+// Downloads need the login token, so fetch the file and hand it to the browser as a download.
+export async function downloadLibraryFile(id: string, filename: string) {
+  if (!BASE) throw new ApiError("Backend address is not set.");
+  const loginToken = token();
+  const response = await fetch(`${BASE}/library/${id}/download`, {
+    headers: loginToken ? { Authorization: `Bearer ${loginToken}` } : {},
+  });
+  if (!response.ok) throw new ApiError("Could not download this file.", response.status);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}

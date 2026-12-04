@@ -8,13 +8,19 @@ import { clearSession, Role } from "@/lib/auth";
 const LINKS: Record<Role, { href: string; label: string }[]> = {
   student: [
     { href: "/student", label: "Dashboard" },
+    { href: "/student/library", label: "Notes library" },
     { href: "/student/class-notes", label: "Class notes" },
     { href: "/student/courses", label: "Courses" },
     { href: "/student/practice", label: "Practice" },
     { href: "/student/companion", label: "Companion" },
     { href: "/student/interview", label: "Viva & Interview" },
   ],
-  teacher: [{ href: "/teacher", label: "Dashboard" }, { href: "/teacher/notes", label: "Subject notes" }, { href: "/teacher/weekly", label: "Weekly AI quizzes" }],
+  teacher: [
+    { href: "/teacher", label: "Dashboard" },
+    { href: "/teacher/library", label: "Library" },
+    { href: "/teacher/notes", label: "Subject notes" },
+    { href: "/teacher/weekly", label: "Weekly AI quizzes" },
+  ],
 };
 
 export default function Nav({ role, name }: { role: Role; name?: string }) {

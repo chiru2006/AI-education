@@ -77,6 +77,7 @@ export default function TestReview({ tid, onDone }: { tid: string; onDone: (msg:
               ))}
             </div>
             <input disabled={!draft} value={q.topic} onChange={(e) => set(i, { topic: e.target.value })} className="mt-2 w-40 rounded-md border border-slate-200 px-2 py-1 text-xs" aria-label="Topic" />
+            {q.evidence && <p className="mt-2 border-l-2 border-slate-300 pl-2 text-xs italic text-slate-500">Proof from the notes: “{q.evidence}”</p>}
           </li>
         ))}
       </ol>

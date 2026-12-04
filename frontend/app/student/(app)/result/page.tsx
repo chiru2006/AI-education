@@ -63,6 +63,8 @@ export default function Result() {
                   <><span className="text-red-700">Your answer: {x.chosen ?? "not answered"}</span> · <span className="text-emerald-700">Correct: {x.correct}</span></>
                 )}
               </p>
+              {x.explanation && <p className="mt-1 text-slate-700"><span className="font-medium">Why:</span> {x.explanation}</p>}
+              {x.evidence && <p className="mt-1 border-l-2 border-slate-300 pl-2 text-xs italic text-slate-600">From your notes: “{x.evidence}”</p>}
             </li>
           ))}
         </ol>

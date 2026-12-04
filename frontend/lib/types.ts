@@ -6,7 +6,10 @@ export type Question = { id: string; text: string; options: string[]; topic: str
 export type Quiz = { quiz_id: string; subject: string; source: "ai" | "notes"; questions: Question[] };
 
 export type TopicScore = { topic: string; accuracy: number; status?: "weak" | "strong" };
-export type ReviewItem = { text: string; chosen: string | null; correct: string; ok: boolean; topic: string; image?: string | null };
+export type ReviewItem = {
+  text: string; chosen: string | null; correct: string; ok: boolean; topic: string; image?: string | null;
+  explanation?: string; evidence?: string;   // why the answer is right, and the line from the notes that proves it
+};
 export type QuizResult = { score: number; total: number; percent: number; topics: TopicScore[]; review: ReviewItem[] };
 
 export type MyTest = { test_id: string; title: string; quiz_id: string; due_date?: string | null; teacher: string; done: boolean; score?: number | null; total?: number | null };
@@ -28,7 +31,10 @@ export const LANGS: { value: Lang; label: string }[] = [
   { value: "kn", label: "ಕನ್ನಡ Kannada" },
   { value: "hi", label: "हिन्दी Hindi" },
 ];
-export type EditableQuestion = { id: string; topic: string; text: string; options: string[]; answer_index: number; image?: string | null };
+export type EditableQuestion = {
+  id: string; topic: string; text: string; options: string[]; answer_index: number; image?: string | null;
+  explanation?: string; evidence?: string;
+};
 export type TeacherTest = { test_id: string; title: string; class_name: string; due_date?: string | null; status: string; source: string; questions: EditableQuestion[] };
 export type Note = { note_id: string; title: string; characters: number; created: string };
 export type CompanionAnswer = { answer: string | null; mode: "ai" | "notes" | "none"; sources: { source: string; heading: string; text: string }[] };
@@ -61,3 +67,10 @@ export type ClassNotes = {
 
 // ---- Teacher subject notes ----
 export type Material = { material_id: string; title: string; class_name: string; parts: string[]; characters: number; figures: number; created: string };
+
+// A file saved in the library (notes, lab manual, question paper ...)
+export type LibraryFile = {
+  file_id: string; title: string; kind: string; subject: string; class_name: string; shared: boolean;
+  filename: string; size: number; owner_name: string; owner_role: Role; mine: boolean;
+  has_text: boolean; characters: number; created: string;
+};

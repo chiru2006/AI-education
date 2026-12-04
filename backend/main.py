@@ -15,7 +15,8 @@ Sections in this file:
    9. Class notes for students
   10. Viva and interview (free voice examiner)
   11. Subject notes shared by teachers
-  12. Health check
+  12. Library: saved files (notes, lab manuals, question papers ...)
+  13. Health check
 
 How it works in short:
   - All data lives in one dictionary, DB, and is saved by storage.py (Supabase or a JSON file).
@@ -41,7 +42,7 @@ from typing import Dict, List, Literal, Optional
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from PIL import Image
@@ -512,25 +513,28 @@ async def _read_photo(data: bytes) -> str:
     return f"[[img:{image_id}]]\n{text}"
 
 
+async def _extract(name: str, data: bytes):
+    """Any uploaded notes file -> (notes text, number of figures, number of scanned pages read)."""
+    name = name.lower()
+    if name.endswith(".pdf"):
+        return await _read_pdf(data)
+    if name.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        return await _read_photo(data), 1, 1
+    if name.endswith((".txt", ".md")):
+        return data.decode("utf-8", errors="ignore"), 0, 0
+    raise HTTPException(400, "Upload a PDF, a photo (JPG/PNG) or a .txt file.")
+
+
+MAX_UPLOAD = 25 * 1024 * 1024   # 25 MB
+
+
 @app.post("/extract-text")
 async def extract_text(file: UploadFile = File(...), user: dict = Depends(current_user)):
     """Uploaded PDF / photo / text file -> notes text (with picture markers)."""
     data = await file.read()
-    if len(data) > 25 * 1024 * 1024:
+    if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "File is larger than 25 MB.")
-    name = (file.filename or "").lower()
-
-    figures, scanned = 0, 0
-    if name.endswith(".pdf"):
-        text, figures, scanned = await _read_pdf(data)
-    elif name.endswith((".png", ".jpg", ".jpeg", ".webp")):
-        text = await _read_photo(data)
-        figures, scanned = 1, 1
-    elif name.endswith((".txt", ".md")):
-        text = data.decode("utf-8", errors="ignore")
-    else:
-        raise HTTPException(400, "Upload a PDF, a photo (JPG/PNG) or a .txt file.")
-
+    text, figures, scanned = await _extract(file.filename or "", data)
     return {"filename": file.filename, "characters": len(quizgen.strip_images(text)), "figures": figures,
             "scanned_pages": scanned, "text": text[:200000]}
 
@@ -554,7 +558,8 @@ def _public_quiz(qid: str) -> dict:
         "quiz_id": qid,
         "subject": q["subject"],
         "source": q["source"],
-        "questions": [{k: v for k, v in x.items() if k != "answer_index"} for x in q["questions"]],
+        # the answer, its explanation and the line from the notes are only shown after submitting
+        "questions": [{k: v for k, v in x.items() if k not in ("answer_index", "explanation", "evidence")} for x in q["questions"]],
     }
 
 
@@ -631,7 +636,8 @@ def submit_attempt(body: SubmitBody, user: dict = Depends(require("student"))):
             stats[q["topic"]]["correct"] += 1
         chosen_text = q["options"][chosen] if chosen is not None and 0 <= chosen < len(q["options"]) else None
         review.append({"text": q["text"], "chosen": chosen_text, "correct": q["options"][q["answer_index"]],
-                       "ok": is_right, "topic": q["topic"], "image": q.get("image")})
+                       "ok": is_right, "topic": q["topic"], "image": q.get("image"),
+                       "explanation": q.get("explanation", ""), "evidence": q.get("evidence", "")})
     total = len(quiz["questions"])
     # is this quiz an assigned test? Tests must be open, and can be submitted only once
     test_id = next((tid for tid, t in DB["tests"].items() if t["quiz_id"] == body.quiz_id), None)
@@ -789,6 +795,7 @@ def edit_questions(tid: str, body: QuestionsBody, user: dict = Depends(require("
     t = _my_test(tid, user)
     if any(a.get("test_id") == tid for a in DB["attempts"]):
         raise HTTPException(409, "Students have already submitted this test, so its questions can no longer change.")
+    before = {q["id"]: q for q in DB["quizzes"][t["quiz_id"]]["questions"]}
     qs = []
     for i, q in enumerate(body.questions):
         opts = [o.strip() for o in q.options]
@@ -799,6 +806,12 @@ def edit_questions(tid: str, body: QuestionsBody, user: dict = Depends(require("
         item = {"id": f"q{i + 1}", "topic": q.topic.strip(), "text": q.text.strip(), "options": opts, "answer_index": q.answer_index}
         if q.image and re.fullmatch(r"[0-9a-f]{6,32}", q.image):
             item["image"] = q.image
+        # keep the proof from the notes only if the teacher didn't change the question or its answer
+        old = before.get(q.id)
+        if old and old["text"] == item["text"] and old["options"][old["answer_index"]] == opts[q.answer_index]:
+            for key in ("explanation", "evidence"):
+                if old.get(key):
+                    item[key] = old[key]
         qs.append(item)
     DB["quizzes"][t["quiz_id"]]["questions"] = qs
     save()
@@ -1525,7 +1538,132 @@ def interview_prepare(body: PrepareBody, user: dict = Depends(require("student")
 
 
 # =====================================================================
-# 12. Health check
+# 12. Library: files saved on the server (notes, lab manuals, question papers ...)
+#    - A teacher's file shared with a class is seen (and downloaded) by every student of that class,
+#      with the teacher's name.
+#    - A file without a class is private: only the person who uploaded it sees it.
+#    The original file is kept in FILES_DIR (next to DATA_FILE, so on the Railway volume) and its
+#    text is kept in the database, so it can be used for quizzes, courses and viva on later logins.
+# =====================================================================
+FILES_DIR = os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "files")
+os.makedirs(FILES_DIR, exist_ok=True)
+
+FILE_KINDS = ["Notes", "Lab manual", "Question paper", "Syllabus", "Assignment", "Other"]
+READABLE = (".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp")              # text can be read from these
+ALLOWED = READABLE + (".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".zip")  # stored for download only
+
+
+def _file_view(fid: str, f: dict) -> dict:
+    """What the browser sees about a file (no text, no path)."""
+    return {
+        "file_id": fid, "title": f["title"], "kind": f["kind"], "subject": f.get("subject") or "",
+        "class_name": f.get("class_name") or "", "shared": bool(f.get("class_name")),
+        "filename": f["filename"], "size": f["size"], "owner_name": f["owner_name"], "owner_role": f["owner_role"],
+        "mine": False, "has_text": bool(f.get("text")), "characters": len(quizgen.strip_images(f.get("text") or "")),
+        "created": f["created"],
+    }
+
+
+def _can_see(f: dict, user: dict) -> bool:
+    if f["owner"] == user["email"]:
+        return True
+    return user["role"] == "student" and bool(f.get("class_name")) and norm(f["class_name"]) == norm(user.get("class_name"))
+
+
+def _visible_file(fid: str, user: dict) -> dict:
+    f = DB["files"].get(fid)
+    if not f or not _can_see(f, user):
+        raise HTTPException(404, "File not found.")
+    return f
+
+
+@app.post("/library")
+async def upload_file(file: UploadFile = File(...), title: str = Form(""), kind: str = Form("Notes"),
+                      subject: str = Form(""), class_name: str = Form(""), user: dict = Depends(current_user)):
+    """Save a file in the library. Teachers may share it with a class; students' files are always private."""
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "The file is empty.")
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "File is larger than 25 MB.")
+    filename = os.path.basename(file.filename or "file")
+    extension = os.path.splitext(filename)[1].lower()
+    if extension not in ALLOWED:
+        raise HTTPException(400, "Upload a PDF, Word, PowerPoint, Excel, image, text or zip file.")
+
+    # read the text now, so the file can be used by the AI on any later login
+    text, figures, scanned = "", 0, 0
+    if extension in READABLE:
+        try:
+            text, figures, scanned = await _extract(filename, data)
+        except HTTPException:
+            text = ""   # e.g. a scan without AI: still saved, just downloadable only
+
+    fid = new_id(12)
+    with open(os.path.join(FILES_DIR, fid + extension), "wb") as out:
+        out.write(data)
+    shared_class = tidy(class_name) if user["role"] == "teacher" else ""
+    DB["files"][fid] = {
+        "owner": user["email"], "owner_name": user["name"], "owner_role": user["role"],
+        "title": (title.strip() or os.path.splitext(filename)[0])[:120],
+        "kind": kind if kind in FILE_KINDS else "Other",
+        "subject": subject.strip()[:80], "class_name": shared_class or None,
+        "filename": filename, "extension": extension, "size": len(data), "mime": file.content_type or "",
+        "text": text[:200000], "created": now(),
+    }
+    save()
+    view = _file_view(fid, DB["files"][fid])
+    view["mine"] = True
+    return {**view, "figures": figures, "scanned_pages": scanned, "text": text[:200000],
+            "students": len(students_in_class(shared_class)) if shared_class else 0}
+
+
+@app.get("/library")
+def list_files(user: dict = Depends(current_user)):
+    """Student: files their teachers shared with their class + their own. Teacher: their own files."""
+    files = []
+    for fid, f in reversed(list(DB["files"].items())):
+        if _can_see(f, user):
+            view = _file_view(fid, f)
+            view["mine"] = f["owner"] == user["email"]
+            files.append(view)
+    return {"files": files, "kinds": FILE_KINDS}
+
+
+@app.get("/library/{fid}/text")
+def file_text(fid: str, user: dict = Depends(current_user)):
+    """The notes text of a file, to make a quiz, course or viva from it."""
+    f = _visible_file(fid, user)
+    if not f.get("text"):
+        raise HTTPException(422, "No text could be read from this file. Download it to view it.")
+    return {"file_id": fid, "title": f["title"], "text": f["text"]}
+
+
+@app.get("/library/{fid}/download")
+def download_file(fid: str, user: dict = Depends(current_user)):
+    f = _visible_file(fid, user)
+    path = os.path.join(FILES_DIR, fid + f["extension"])
+    if not os.path.exists(path):
+        raise HTTPException(404, "The file is no longer on the server.")
+    return FileResponse(path, filename=f["filename"], media_type=f.get("mime") or "application/octet-stream")
+
+
+@app.delete("/library/{fid}")
+def delete_file(fid: str, user: dict = Depends(current_user)):
+    f = DB["files"].get(fid)
+    if not f or f["owner"] != user["email"]:
+        raise HTTPException(404, "File not found.")
+    DB["files"].pop(fid)
+    save()
+    try:
+        os.remove(os.path.join(FILES_DIR, fid + f["extension"]))
+    except OSError:
+        pass
+    return {"status": "deleted"}
+
+
+# =====================================================================
+# 13. Health check
 # =====================================================================
 @app.get("/health")
 def health():
@@ -1542,4 +1680,5 @@ def health():
         "gemini": bool(os.getenv("LLM_API_KEY")),
         "cloud2": os.getenv("CLOUD2_MODEL") if os.getenv("CLOUD2_API_KEY") else False,
         "ollama": os.getenv("OLLAMA_MODEL") or False,
+        "files": len(DB["files"]),
     }

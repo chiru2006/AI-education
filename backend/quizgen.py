@@ -58,14 +58,20 @@ def split_sentences(text: str) -> List[str]:
 # 1. Text helpers
 # =====================================================================
 
+# "1.", "2.3", "3)", "Unit 2", "Chapter 4", "Module 1" at the start of a heading
+NUMBERING = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?|(?:unit|chapter|module|lesson|part)\s+[0-9ivx]+)[\s:.\-]+", re.I)
+
+
 def _looks_like_heading(line: str) -> bool:
-    """A short line without sentence punctuation, e.g. 'Normalization' or 'ER Model:'."""
+    """A short line without sentence punctuation, e.g. 'Normalization', 'ER Model:' or '2.3 SQL Joins'."""
+    numbered = bool(NUMBERING.match(line))
+    rest = NUMBERING.sub("", line).strip() if numbered else line
     return (
-        len(line) <= 60
+        0 < len(rest) <= 60
         and not line.endswith((".", ",", ";"))
-        and len(line.split()) <= 7
-        and (line.endswith(":") or line[:1].isupper() or line.startswith("#"))
-        and not re.search(r"[.?!]\s", line)
+        and len(rest.split()) <= 7
+        and (numbered or line.endswith(":") or line[:1].isupper() or line.startswith("#"))
+        and not re.search(r"[.?!]\s", rest)
     )
 
 
@@ -82,7 +88,7 @@ def _sections(text: str):
             if body_lines:
                 sections.append((heading, " ".join(body_lines)))
                 body_lines = []
-            heading = line.strip("#: ").strip() or heading
+            heading = NUMBERING.sub("", line.strip("#: ")).strip(" :-") or heading
         else:
             body_lines.append(line)
     if body_lines:
@@ -99,16 +105,55 @@ def _looks_like_verb(word: str) -> bool:
     return word.endswith("es") and not word.endswith(("ies", "ses"))
 
 
+PHRASE_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-+]*")
+
+
+def key_phrases(text: str) -> Counter:
+    """Multi-word terms such as 'Normal Form', 'LEFT JOIN', 'GROUP BY' or 'candidate key'.
+
+    A phrase is 2-3 words in a row where every word is Capitalised or an ACRONYM
+    (acronyms may be short words like BY), or a lower-case pair that appears at least 3 times.
+    """
+    text = strip_images(text)
+    phrases = Counter()
+    for sentence in split_sentences(text.replace("\n", ". ")):
+        words = PHRASE_WORD.findall(sentence)
+        for size in (3, 2):
+            for i in range(len(words) - size + 1):
+                group = words[i:i + size]
+                capitalised = all(
+                    w[0].isalpha() and ((w.isupper() and len(w) >= 2) or (w[0].isupper() and w.lower() not in STOP_WORDS and len(w) >= 3))
+                    for w in group
+                )
+                plain = all(w.islower() and w not in STOP_WORDS and len(w) >= 3 and not _looks_like_verb(w) for w in group)
+                if capitalised or (plain and size == 2):
+                    phrases[" ".join(group)] += 1
+    # lower-case pairs only count when they repeat often; drop 2-word phrases that are just part of a 3-word one
+    result = Counter({p: c for p, c in phrases.items() if c >= 3 or not p.islower()})
+    for phrase in list(result):
+        if len(phrase.split()) == 2 and any(phrase in longer and result[longer] >= result[phrase]
+                                            for longer in result if len(longer.split()) == 3):
+            del result[phrase]
+    return result
+
+
 def key_terms(text: str) -> List[str]:
-    """The important words of the notes, best first.
+    """The important words and phrases of the notes, best first.
 
     score = how often it appears
           + 2 if it is an acronym (BCNF, SQL)
           + 1 if it starts with a capital letter
           + up to 2 for longer words
+          + 2 more for a multi-word phrase ('Normal Form', 'LEFT JOIN')
+    A single word that only ever appears inside a phrase ('Normal' in 'Normal Form') is dropped.
     """
     text = strip_images(text)
     counts = Counter(w for w in WORD.findall(text) if w.lower() not in STOP_WORDS and not _looks_like_verb(w))
+    phrases = key_phrases(text)
+    for phrase, count in phrases.items():
+        for word in phrase.split():
+            if word in counts and counts[word] <= count:
+                del counts[word]
 
     best_by_lowercase = {}   # 'sql' -> ('SQL', score); keeps the best-scoring spelling of each word
     for word, count in counts.items():
@@ -121,6 +166,11 @@ def key_terms(text: str) -> List[str]:
         key = word.lower()
         if key not in best_by_lowercase or score > best_by_lowercase[key][1]:
             best_by_lowercase[key] = (word, score)
+    for phrase, count in phrases.items():
+        score = count + 2 + (1 if phrase[0].isupper() else 0) + min(len(phrase), 12) / 6
+        key = phrase.lower()
+        if key not in best_by_lowercase or score > best_by_lowercase[key][1]:
+            best_by_lowercase[key] = (phrase, score)
 
     ranked = sorted(best_by_lowercase.values(), key=lambda pair: -pair[1])
     return [word for word, _ in ranked]
@@ -147,14 +197,19 @@ def _stem(word: str) -> str:
     return word.lower().rstrip("s")
 
 
-def _pick_wrong_options(answer: str, sentence: str, terms: List[str], word_counts: Counter) -> List[str]:
-    """Three plausible wrong options: other key terms of similar length that are not in the sentence."""
+def _pick_wrong_options(answer: str, sentence: str, terms: List[str], term_counts: Counter) -> List[str]:
+    """Three plausible wrong options: other key terms of similar length that are not in the sentence.
+    A phrase answer ('Normal Form') prefers phrase options, a single word prefers single words."""
+    answer_is_phrase = " " in answer
     pool = [
         t for t in terms[:60]
         if t.lower() != answer.lower()
         and t.lower() not in sentence.lower()
-        and (t[0].isupper() or t.isupper() or word_counts[t.lower()] >= 2)
+        and answer.lower() not in t.lower() and t.lower() not in answer.lower()
+        and (t[0].isupper() or t.isupper() or term_counts[t.lower()] >= 2)
     ]
+    def style(t):   # ACRONYM, Capitalised or lower-case
+        return "upper" if t.isupper() else "title" if t[0].isupper() else "lower"
     if len(pool) < 3:
         return []
 
@@ -168,19 +223,27 @@ def _pick_wrong_options(answer: str, sentence: str, terms: List[str], word_count
     if len(unique) < 3:
         return []
 
-    unique.sort(key=lambda t: abs(len(t) - len(answer)))   # similar length looks more believable
-    if len(unique) >= 10:
-        return random.sample(unique[:10], 3)
+    # options that look like the answer are more believable: same kind (phrase or word), same capitalisation, similar length
+    unique.sort(key=lambda t: ((" " in t) != answer_is_phrase, style(t) != style(answer), abs(len(t) - len(answer))))
+    if len(unique) >= 6:
+        return random.sample(unique[:6], 3)   # a little variety among the 6 most believable
     return unique[:3]
 
 
+def _term_in(term: str, sentence: str) -> Optional[str]:
+    """The term as written in the sentence (any case), or None."""
+    match = re.search(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", sentence, re.I)
+    return match.group(0) if match else None
+
+
 def _from_notes(text: str, n: int):
-    """Turn sentences of the notes into fill-in-the-blank MCQs. The answer is the sentence's best key term."""
+    """Turn sentences of the notes into fill-in-the-blank MCQs. The answer is the sentence's best key term
+    (a phrase like 'Normal Form' when there is one). Each question keeps its sentence as evidence."""
     sections = _sections(text)
     terms = key_terms(text)
     if len(terms) < 4:
         raise NotEnoughMaterial("The notes are too short. Add at least a few paragraphs.")
-    rank = {t.lower(): i for i, t in enumerate(terms[:80])}   # lower rank = more important
+    ranked = terms[:80]                                   # most important first
 
     # every usable sentence, with the term we will blank out
     candidates = []
@@ -188,11 +251,9 @@ def _from_notes(text: str, n: int):
         for sentence in split_sentences(body):
             if not (40 <= len(sentence) <= 260):
                 continue
-            hits = [w for w in WORD.findall(sentence) if w.lower() in rank]
-            if not hits:
-                continue
-            answer = min(hits, key=lambda w: (rank[w.lower()], -len(w)))
-            candidates.append((heading, sentence, answer))
+            answer = next((found for found in (_term_in(t, sentence) for t in ranked) if found), None)
+            if answer:
+                candidates.append((heading, sentence, answer))
     if not candidates:
         raise NotEnoughMaterial("Could not find complete sentences in the notes. Paste full sentences, not just keywords.")
 
@@ -201,16 +262,17 @@ def _from_notes(text: str, n: int):
     figure_candidates = [c for c in candidates if "[Figure " in c[1]][: max(1, n // 3)]
     candidates = figure_candidates + [c for c in candidates if c not in figure_candidates]
 
-    word_counts = Counter(w.lower() for w in WORD.findall(text))
+    term_counts = Counter(w.lower() for w in WORD.findall(text))
+    term_counts.update({p.lower(): c for p, c in key_phrases(text).items()})
     questions = []
     used_answers = set()
     for heading, sentence, answer in candidates:
         if answer.lower() in used_answers:
             continue   # one question per term
-        wrong = _pick_wrong_options(answer, sentence, terms, word_counts)
+        wrong = _pick_wrong_options(answer, sentence, terms, term_counts)
         if not wrong:
             continue
-        blanked = re.sub(r"\b" + re.escape(answer) + r"\b", "_____", sentence, count=1)
+        blanked = sentence.replace(answer, "_____", 1)
         options, answer_index = _shuffle_options(answer, wrong)
         questions.append({
             "id": f"q{len(questions) + 1}",
@@ -218,6 +280,8 @@ def _from_notes(text: str, n: int):
             "text": "Fill in the blank: " + blanked,
             "options": options,
             "answer_index": answer_index,
+            "explanation": "",
+            "evidence": re.sub(r"\s*\[Figure \d+\]\s*", " ", sentence).strip(),
         })
         used_answers.add(answer.lower())
         if len(questions) >= n:
@@ -390,24 +454,72 @@ def llm(prompt: str, json_mode: bool = False) -> Optional[str]:
 # 4. Quiz generation
 # =====================================================================
 
+def _normalise(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", strip_images(text).lower()))
+
+
+def _evidence_in_notes(evidence: str, notes_sentences: List[str]) -> bool:
+    """Is the quoted evidence really in the notes? Exact (ignoring case/punctuation), or 80% of its words in one sentence."""
+    quote = _normalise(evidence)
+    if len(quote) < 15:
+        return False
+    if quote in _normalise(" ".join(notes_sentences)):
+        return True
+    words = set(quote.split())
+    return any(len(words & set(_normalise(s).split())) >= 0.8 * len(words) for s in notes_sentences)
+
+
+def _answer_in_evidence(answer: str, evidence: str) -> bool:
+    """Does the evidence actually contain the correct answer? (60% of its meaningful words)"""
+    answer_words = [w for w in _normalise(answer).split() if w not in STOP_WORDS]
+    if not answer_words:
+        return True   # e.g. 'True', 'All of the above': nothing to check
+    evidence_words = set(_normalise(evidence).split())
+    return sum(w in evidence_words or w.rstrip("s") in evidence_words for w in answer_words) >= 0.6 * len(answer_words)
+
+
+def _closest_heading(topic: str, headings: List[str]) -> str:
+    """Map the AI's topic name onto the notes' own heading that shares the most words."""
+    if not headings:
+        return topic
+
+    def stems(text):   # first 5 letters, so 'normal forms' matches 'normalization'
+        return {w[:5] for w in _normalise(text).split() if w not in STOP_WORDS}
+
+    wanted = stems(topic)
+    best = max(headings, key=lambda h: len(wanted & stems(h)))
+    return best if wanted & stems(best) else topic
+
+
 def _from_llm(subject: str, text: str, n: int, lang: str = "en"):
-    """Ask the AI for n MCQs as JSON and keep only well-formed ones. None if the AI fails."""
+    """Ask the AI for n MCQs as JSON. Each must quote the line of the notes that proves its answer;
+    questions whose quote isn't in the notes, or doesn't contain the answer, are dropped.
+    Returns None if the AI fails or too few questions can be proved."""
     source = (
         "Use ONLY these study notes. Every question and its correct answer must be stated in the notes; "
         "do not add facts from outside them.\n"
         f"Study notes:\n{text[:12000]}"
     )
+    headings = [h for h, _ in _sections(text) if h != "General"]
+    headings = list(dict.fromkeys(headings))[:30]
+    topic_rule = (f"The topic must be one of these headings from the notes: {'; '.join(headings)}. " if headings
+                  else "Give each question a short topic name (2-4 words) taken from the notes. ")
     prompt = (
         f"Write {n} multiple-choice exam questions for engineering students on {subject}. {source}\n"
+        "Cover the most important concepts across different parts of the notes, not small details. "
+        "Each question has exactly one correct option; the three wrong options must be plausible but clearly wrong according to the notes. "
         f"Write the questions and options in {LANGS.get(lang, 'English')}; keep technical terms in English where natural. "
-        "Give each question a short topic name. "
-        'Return JSON only: [{"topic": str, "text": str, "options": [4 strings], "answer_index": 0-3}]'
+        + topic_rule +
+        "For every question copy, word for word, the sentence from the notes that proves the correct answer (\"evidence\"), "
+        "and give a one-sentence explanation of why that option is correct. "
+        'Return JSON only: [{"topic": str, "text": str, "options": [4 strings], "answer_index": 0-3, '
+        '"evidence": "exact sentence from the notes", "explanation": str}]'
     )
     if text and "[Figure " in text:
         prompt += ("\nLines starting with [Figure N] describe diagrams/pictures that the student will SEE next to the question. "
                    "Make about one third of the questions about these figures. For such a question add \"figure\": N, "
                    "and write the question so it refers to 'the figure' (e.g. 'In the figure, which ...') without giving the answer away.")
-        prompt = prompt.replace('"answer_index": 0-3}]', '"answer_index": 0-3, "figure": N or null}]')
+        prompt = prompt.replace('"explanation": str}]', '"explanation": str, "figure": N or null}]')
 
     raw = llm(prompt, json_mode=True)
     if not raw:
@@ -417,24 +529,36 @@ def _from_llm(subject: str, text: str, n: int, lang: str = "en"):
         if isinstance(items, dict):   # local models often wrap the list: {"questions": [...]}
             items = next((v for v in items.values() if isinstance(v, list)), [items] if "options" in items else [])
 
+        notes_sentences = split_sentences(strip_images(text).replace("\n", " "))
+        check_language = lang == "en"   # translated evidence can't be matched word for word
         questions = []
-        for i, item in enumerate(items[:n]):
-            options = [str(o) for o in item["options"]][:4]
-            answer_index = int(item["answer_index"])
-            if len(options) != 4 or not 0 <= answer_index < 4 or not item.get("text"):
+        for item in items[:n]:
+            try:
+                options = [str(o).strip() for o in item["options"]][:4]
+                answer_index = int(item["answer_index"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if len(options) != 4 or not 0 <= answer_index < 4 or not item.get("text") or len(set(o.lower() for o in options)) != 4:
                 continue   # skip anything malformed
+            evidence = str(item.get("evidence") or "").strip()
+            if check_language and not (_evidence_in_notes(evidence, notes_sentences)
+                                       and _answer_in_evidence(options[answer_index], evidence)):
+                print(f"[quiz] dropped an AI question that the notes don't prove: {str(item['text'])[:80]}", flush=True)
+                continue
             question = {
-                "id": f"q{i + 1}",
-                "topic": str(item.get("topic") or subject)[:40],
+                "id": f"q{len(questions) + 1}",
+                "topic": _closest_heading(str(item.get("topic") or subject), headings)[:40],
                 "text": str(item["text"]),
                 "options": options,
                 "answer_index": answer_index,
+                "explanation": str(item.get("explanation") or "").strip()[:400],
+                "evidence": re.sub(r"\s*\[Figure \d+\]\s*", " ", evidence).strip()[:400],
             }
             figure = item.get("figure")
             if isinstance(figure, (int, str)) and str(figure).isdigit():
                 question["figure"] = int(figure)
             questions.append(question)
-        return questions or None
+        return questions if len(questions) >= 2 else None
     except Exception:
         return None
 
@@ -455,6 +579,15 @@ def generate(subject: str, text: Optional[str], n: int = 6, lang: str = "en"):
 
     ai_questions = _from_llm(subject, text, n, lang)
     if ai_questions:
+        if len(ai_questions) < n and lang == "en":
+            # some AI questions were dropped as unproven: top up with questions taken straight from the notes
+            try:
+                extra = [q for q in _from_notes(text, n) if q["evidence"] not in {a["evidence"] for a in ai_questions}]
+            except NotEnoughMaterial:
+                extra = []
+            for q in extra[: n - len(ai_questions)]:
+                q["id"] = f"q{len(ai_questions) + 1}"
+                ai_questions.append(q)
         return attach_figures(ai_questions, figure_ids), "ai"
     if lang != "en":
         raise NotEnoughMaterial("The AI could not create the quiz right now. Try again or choose English.")

@@ -34,6 +34,12 @@ create table if not exists materials (
   id text primary key, teacher text, title text, class_name text,
   created_at timestamptz, data jsonb not null, updated_at timestamptz not null default now());
 
+create table if not exists files (
+  id text primary key, owner text, title text, kind text, subject text, class_name text,
+  created_at timestamptz, data jsonb not null, updated_at timestamptz not null default now());
+
+create index if not exists files_class_idx on files(lower(class_name));
+create index if not exists files_owner_idx on files(owner);
 create index if not exists materials_class_idx on materials(lower(class_name));
 create index if not exists attempts_student_idx on attempts(student);
 create index if not exists attempts_test_idx on attempts(test_id);
@@ -58,3 +64,4 @@ alter table courses enable row level security;
 alter table notes enable row level security;
 alter table schedules enable row level security;
 alter table materials enable row level security;
+alter table files enable row level security;

@@ -390,11 +390,15 @@ def llm(prompt: str, json_mode: bool = False) -> Optional[str]:
 # 4. Quiz generation
 # =====================================================================
 
-def _from_llm(subject: str, text: Optional[str], n: int, lang: str = "en"):
+def _from_llm(subject: str, text: str, n: int, lang: str = "en"):
     """Ask the AI for n MCQs as JSON and keep only well-formed ones. None if the AI fails."""
-    source = f"Use ONLY these study notes:\n{text[:12000]}" if text else f"Subject: {subject}"
+    source = (
+        "Use ONLY these study notes. Every question and its correct answer must be stated in the notes; "
+        "do not add facts from outside them.\n"
+        f"Study notes:\n{text[:12000]}"
+    )
     prompt = (
-        f"Write {n} multiple-choice exam questions for engineering students. {source}\n"
+        f"Write {n} multiple-choice exam questions for engineering students on {subject}. {source}\n"
         f"Write the questions and options in {LANGS.get(lang, 'English')}; keep technical terms in English where natural. "
         "Give each question a short topic name. "
         'Return JSON only: [{"topic": str, "text": str, "options": [4 strings], "answer_index": 0-3}]'
@@ -441,19 +445,20 @@ def generate(subject: str, text: Optional[str], n: int = 6, lang: str = "en"):
     text, figure_ids = prepare_figures(text or "")
     text = text.strip()
 
+    # Questions only ever come from the user's notes, never from the AI's general knowledge.
+    if not strip_images(text).strip():
+        raise NotEnoughMaterial(
+            f"No notes were given for '{subject}'. Upload or paste notes so questions can be generated from them."
+        )
     if lang != "en" and not llm_enabled():
         raise NotEnoughMaterial("Kannada and Hindi quizzes need the AI (set LLM_API_KEY on the server). Choose English for now.")
 
-    ai_questions = _from_llm(subject, text or None, n, lang)
+    ai_questions = _from_llm(subject, text, n, lang)
     if ai_questions:
         return attach_figures(ai_questions, figure_ids), "ai"
     if lang != "en":
         raise NotEnoughMaterial("The AI could not create the quiz right now. Try again or choose English.")
-    if text:
-        return attach_figures(_from_notes(text, n), figure_ids), "notes"
-    raise NotEnoughMaterial(
-        f"No notes were given for '{subject}'. Upload or paste notes so questions can be generated from them."
-    )
+    return attach_figures(_from_notes(text, n), figure_ids), "notes"
 
 
 # =====================================================================

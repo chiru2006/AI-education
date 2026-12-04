@@ -8,7 +8,7 @@ import { addMaterial, deleteMaterial, getMaterial, myMaterials } from "@/lib/api
 import { save } from "@/lib/session";
 import { Material } from "@/lib/types";
 
-// Teachers share subject notes with a class. Students read them under "Class notes",
+// Teachers share subject notes with a class. Students can pick them for viva practice,
 // make AI practice quizzes or a 4-part course from them, and use them for viva practice.
 export default function SubjectNotes() {
   const router = useRouter();
@@ -83,10 +83,9 @@ export default function SubjectNotes() {
         </Card>
         <Card title="What students can do" className="lg:col-span-2">
           <ul className="list-disc space-y-2 pl-5 text-sm text-slate-700">
-            <li>Read the notes part by part under <strong>Class notes</strong>, with diagrams.</li>
-            <li>Make an <strong>AI practice quiz</strong> on any part, or on the whole subject.</li>
-            <li>Turn them into a <strong>4-part study course</strong> with a final assessment.</li>
             <li>Practise a <strong>spoken viva</strong> on these notes.</li>
+            <li>Get them as <strong>weekly AI quizzes</strong> if you use "Make weekly AI quizzes".</li>
+            <li>To let students <strong>download</strong> a file and make their own practice quizzes from it, upload it in <strong>Library</strong>.</li>
           </ul>
           <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">🔒 Students&apos; practice quizzes, courses and viva scores are private to them. You see results only for tests and weekly quizzes you set.</p>
         </Card>

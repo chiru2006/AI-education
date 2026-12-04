@@ -3,7 +3,8 @@
 // The browser speaks each question (speechSynthesis) and listens to the answer (speech recognition);
 // the backend's AI (/interview/turn) decides what the examiner says next.
 import { useEffect, useRef, useState } from "react";
-import { interviewTurn, InterviewMode, InterviewReply, InterviewTurn } from "@/lib/api";
+import InterviewReport from "@/components/InterviewReport";
+import { interviewReview, InterviewReview, interviewTurn, InterviewMode, InterviewReply, InterviewTurn } from "@/lib/api";
 import { Lang } from "@/lib/types";
 
 // Free voice mode: the browser speaks (speechSynthesis) and listens (speech recognition);
@@ -33,6 +34,8 @@ export default function FreeInterview({ subject, weak, lang, mode, level, contex
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [mic, setMic] = useState(false);
+  const [review, setReview] = useState<InterviewReview | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const rec = useRef<SR | null>(null);
   const histRef = useRef<InterviewTurn[]>([]);
   const chat = useRef<HTMLDivElement>(null);
@@ -120,6 +123,28 @@ export default function FreeInterview({ subject, weak, lang, mode, level, contex
     turn(h);
   }
 
+  // Stop (or finish) and get the written review: every answer judged, with marks and the correct answer.
+  async function getReview() {
+    window.speechSynthesis?.cancel();
+    rec.current?.abort();
+    setError("");
+    setReviewing(true);
+    try {
+      const r = await interviewReview({ subject, lang, mode, level, context, role, history: histRef.current });
+      setReview(r);
+      setPhase("done");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setReviewing(false);
+    }
+  }
+
+  function restart() {
+    setHistory([]); histRef.current = []; setResult(null); setReview(null); setPhase("idle");
+  }
+
+  const answeredOne = history.some((t) => t.role === "student");
   const started = history.length > 0;
   return (
     <div className="space-y-4">
@@ -164,6 +189,11 @@ export default function FreeInterview({ subject, weak, lang, mode, level, contex
             {phase === "speaking" && <button onClick={() => { window.speechSynthesis.cancel(); listen(); }} className="rounded-lg border border-slate-300 px-3 py-1.5">Skip reading · answer now</button>}
             {canListen && phase === "listening" && !mic && <button onClick={listen} className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white">🎤 Speak my answer</button>}
             {canListen && phase === "listening" && mic && <span className="rounded-lg bg-red-50 px-3 py-1.5 font-semibold text-red-600">● Listening… stop talking to send</span>}
+            {answeredOne && (
+              <button onClick={getReview} disabled={reviewing || phase === "thinking"} className="ml-auto rounded-lg border border-indigo-300 px-3 py-1.5 font-medium text-indigo-700 disabled:opacity-50">
+                {reviewing ? "Checking your answers…" : "End now & get my review"}
+              </button>
+            )}
           </div>
           <form onSubmit={(e) => { e.preventDefault(); send(typed); }} className="flex gap-2">
             <input value={typed} onChange={(e) => setTyped(e.target.value)} disabled={phase === "thinking"} placeholder="Or type your answer here" className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm" />
@@ -172,12 +202,22 @@ export default function FreeInterview({ subject, weak, lang, mode, level, contex
         </div>
       )}
 
-      {phase === "done" && result && (
+      {review && (
+        <div className="space-y-3">
+          <InterviewReport review={review} />
+          <button onClick={restart} className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">{mode === "viva" ? "New viva" : "New interview"}</button>
+        </div>
+      )}
+
+      {phase === "done" && result && !review && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm">
           <p className="text-3xl font-extrabold text-emerald-700">{result.score_out_of_10 ?? "–"}/10</p>
           {result.strengths.length > 0 && <p className="mt-2"><strong>Did well:</strong> {result.strengths.join("; ")}</p>}
           {result.revise_topics.length > 0 && <p className="mt-1"><strong>{mode === "viva" ? "Revise first:" : "Improve first:"}</strong> {result.revise_topics.join("; ")}</p>}
-          <button onClick={() => { setHistory([]); histRef.current = []; setResult(null); setPhase("idle"); }} className="mt-3 rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white">{mode === "viva" ? "New viva" : "New interview"}</button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button onClick={getReview} disabled={reviewing} className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white disabled:opacity-60">{reviewing ? "Checking your answers…" : "Get detailed review"}</button>
+            <button onClick={restart} className="rounded-lg border border-emerald-300 px-4 py-2 font-semibold text-emerald-700">{mode === "viva" ? "New viva" : "New interview"}</button>
+          </div>
         </div>
       )}
       {onExit && <button onClick={onExit} className="text-xs text-slate-500 underline">Try the ElevenLabs voice again</button>}

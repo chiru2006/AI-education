@@ -107,7 +107,7 @@ export default function WeeklyQuizzes() {
             <li>Your notes are split into one part per week.</li>
             <li>On the chosen day and time, AI writes a quiz from that week&apos;s part.</li>
             <li>The quiz is published to the class and every student gets an email.</li>
-            <li>Students also see your notes under <strong>Class notes</strong> and can make their own AI practice quizzes or a 4-part course from them.</li>
+            <li>Students get each week's quiz automatically, and can pick these notes for their Viva practice.</li>
           </ol>
           <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">🔒 Privacy: you only see results of quizzes you set (assigned tests and these weekly quizzes). Students&apos; own practice quizzes, courses and reports stay private to them.</p>
         </Card>

@@ -260,3 +260,17 @@ export async function downloadLibraryFile(id: string, filename: string) {
   link.click();
   URL.revokeObjectURL(url);
 }
+
+// Written review of a viva / interview: each question judged correct / partly correct / wrong, with marks and the model answer
+export type ReviewedQuestion = {
+  question: string; your_answer: string; verdict: "correct" | "partly correct" | "wrong"; marks: number;
+  what_was_right: string; what_was_missing: string; model_answer: string;
+};
+export type InterviewReview = {
+  mode: InterviewMode; level: number; answered: number; total: number; overall_score: number;
+  correct: number; partly: number; wrong: number; questions: ReviewedQuestion[];
+  strengths: string[]; improve: string[]; summary: string;
+};
+export const interviewReview = (b: {
+  subject: string; lang: Lang; mode: InterviewMode; level: number; context: string; role: string; history: InterviewTurn[];
+}) => call<InterviewReview>("/interview/review", { body: b, timeoutMs: AI_TIMEOUT });

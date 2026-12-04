@@ -9,7 +9,6 @@ const LINKS: Record<Role, { href: string; label: string }[]> = {
   student: [
     { href: "/student", label: "Dashboard" },
     { href: "/student/library", label: "Notes library" },
-    { href: "/student/class-notes", label: "Class notes" },
     { href: "/student/courses", label: "Courses" },
     { href: "/student/practice", label: "Practice" },
     { href: "/student/companion", label: "Companion" },

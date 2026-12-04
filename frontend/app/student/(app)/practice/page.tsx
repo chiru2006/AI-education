@@ -1,5 +1,6 @@
 "use client";
-// Practice: make a quiz from your own notes or an uploaded file.
+// Practice: make a quiz from any notes you choose: upload a file, pick one from your library
+// (your files or your teachers' files), or paste notes.
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Card from "@/components/Card";
@@ -37,9 +38,10 @@ export default function Practice() {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold">Practice from your notes</h1>
-        <p className="text-sm text-slate-500">Questions are built from the notes you give. Your practice stays private.</p>
+        <h1 className="text-2xl font-bold">Practice</h1>
+        <p className="text-sm text-slate-500">Upload notes, pick any file from your library (yours or your teachers'), or paste notes. Questions come only from those notes, and your practice stays private.</p>
       </div>
+
       <Card>
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
